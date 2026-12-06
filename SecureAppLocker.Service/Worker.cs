@@ -717,7 +717,7 @@ namespace SecureAppLocker.Service
 
 									if (command == "UNLOCK")
 									{
-										var parts = request.Split('|');
+										var parts = request.Split('|', 3);
 										if (parts.Length >= 3)
 										{
 											string appKey = parts[1].Trim().ToLowerInvariant();
@@ -808,7 +808,7 @@ namespace SecureAppLocker.Service
 									}
 									else if (command == "TRUSTED_RUN")
 									{
-										var parts = request.Split('|');
+										var parts = request.Split('|', 3);
 										if (parts.Length >= 3)
 										{
 											string targetPath = parts[1].Trim();
