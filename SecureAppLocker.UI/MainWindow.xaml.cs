@@ -219,15 +219,16 @@ namespace SecureAppLocker.UI
 
 			if (response == "SUCCESS")
 			{
-				if (!string.IsNullOrEmpty(_targetPath) && File.Exists(_targetPath))
+				var (launchTarget, workingDir) = ResolveLaunchTarget();
+				if (!string.IsNullOrEmpty(launchTarget))
 				{
 					try
 					{
 						var psi = new System.Diagnostics.ProcessStartInfo
 						{
-							FileName = _targetPath,
+							FileName = launchTarget,
 							UseShellExecute = true,
-							WorkingDirectory = Path.GetDirectoryName(_targetPath) ?? string.Empty
+							WorkingDirectory = workingDir
 						};
 
 						if (_isElevated)
@@ -253,6 +254,55 @@ namespace SecureAppLocker.UI
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Error contacting Service.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
 			}
+		}
+
+		private (string? FileName, string WorkingDirectory) ResolveLaunchTarget()
+		{
+			string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+			string aliasDir = Path.Combine(
+				Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+										   "Microsoft",
+								  "WindowsApps");
+
+			string appKey = _appKey.Trim().ToLowerInvariant();
+			bool isTerminal = appKey == "windowsterminal" || appKey == "wt" ||
+			appKey == "powershell" || appKey == "pwsh" || appKey == "cmd";
+			bool isWindowsAppsPath = _targetPath.Contains("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase);
+
+			if (appKey == "windowsterminal" || appKey == "wt")
+			{
+				string wtAlias = Path.Combine(aliasDir, "wt.exe");
+				return (File.Exists(wtAlias) ? wtAlias : "wt.exe", userProfile);
+			}
+
+			if (isWindowsAppsPath)
+			{
+				string exeName = Path.GetFileName(_targetPath);
+				if (!string.IsNullOrEmpty(exeName))
+				{
+					string aliasPath = Path.Combine(aliasDir, exeName);
+					if (File.Exists(aliasPath))
+					{
+						return (aliasPath, userProfile);
+					}
+
+					if (appKey == "pwsh")
+					{
+						return ("pwsh.exe", userProfile);
+					}
+				}
+			}
+
+			if (string.IsNullOrEmpty(_targetPath) || !File.Exists(_targetPath))
+			{
+				return (null, string.Empty);
+			}
+
+			string workingDir = isTerminal
+			? userProfile
+			: (Path.GetDirectoryName(_targetPath) ?? userProfile);
+
+			return (_targetPath, workingDir);
 		}
 
 		private void SendIpcCommand(string command)
