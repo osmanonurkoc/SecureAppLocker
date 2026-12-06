@@ -94,21 +94,33 @@ namespace SecureAppLocker.Core
                 return CreateDefaultConfig(configPath);
             }
 
-            try
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                string json = File.ReadAllText(configPath);
-                var config = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
-                if (config == null || string.IsNullOrEmpty(config.MasterPasswordHash))
+                try
                 {
-                    return CreateDefaultConfig(configPath);
+                    using var fs = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var reader = new StreamReader(fs, Encoding.UTF8);
+                    string json = reader.ReadToEnd();
+
+                    var config = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
+                    if (config != null && !string.IsNullOrEmpty(config.MasterPasswordHash))
+                    {
+                        return config;
+                    }
+                    break;
                 }
-                return config;
+                catch (IOException) when (attempt < 2)
+                {
+                    Thread.Sleep(100);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error loading config: {ex.Message}");
+                    break;
+                }
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error loading config: {ex.Message}");
-                return CreateDefaultConfig(configPath);
-            }
+
+            return new LockerConfig();
         }
 
         public static void SaveConfigLocal(LockerConfig config)
@@ -133,7 +145,9 @@ namespace SecureAppLocker.Core
             }
 
             // Safely write the contents
-            File.WriteAllText(path, json);
+            string tempPath = path + ".tmp";
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, path, overwrite: true);
         }
 
         public static async Task<bool> SaveConfigViaIPCAsync(LockerConfig config)
