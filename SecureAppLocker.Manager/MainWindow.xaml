@@ -9,6 +9,23 @@
     Title="SecureAppLocker Manager">
 
 	<Grid x:Name="MainRootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Visibility="Collapsed">
+		<Grid.Resources>
+			<DataTemplate x:Key="StartMenuItemTemplate">
+				<Grid Padding="0,2">
+					<StackPanel Margin="0,8,0,4" Spacing="6" Visibility="{Binding HeaderVisibility}">
+						<Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"/>
+						<TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding DisplayName}"/>
+					</StackPanel>
+					<CheckBox HorizontalAlignment="Stretch" IsChecked="{Binding IsSelected, Mode=TwoWay}" MinWidth="0" Visibility="{Binding ItemVisibility}">
+						<StackPanel Spacing="1">
+							<TextBlock FontSize="13" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"/>
+							<TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding ExecutableName}" TextTrimming="CharacterEllipsis"/>
+						</StackPanel>
+					</CheckBox>
+				</Grid>
+			</DataTemplate>
+		</Grid.Resources>
+
 		<Grid.RowDefinitions>
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
@@ -44,6 +61,7 @@
 					<StackPanel x:Name="AppsPage" Spacing="16" Visibility="Visible" HorizontalAlignment="Stretch" Width="380">
 						<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="16" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 							<TextBlock Text="Add Application" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+							<Button x:Name="SelectStartMenuButton" Content="Select from Start Menu..." Click="SelectStartMenu_Click" HorizontalAlignment="Stretch" />
 							<Button x:Name="BrowseAppButton" Content="Browse &amp; Add Executable..." Click="BrowseApp_Click" HorizontalAlignment="Stretch" />
 
 							<TextBlock Text="Blocked Executables" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />

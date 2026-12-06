@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -347,18 +348,18 @@ namespace SecureAppLocker.Manager
                     var logs = System.Text.Json.JsonSerializer.Deserialize<System.Collections.Generic.List<AuditLogEntry>>(json, ConfigManager.JsonOptions);
                     if (logs != null)
                     {
-                        var filteredLogs = logs.Where(l => 
-                            !_config.TrustedParents.Any(tp => IsMatchWithWildcard(tp, l.ParentProcess)) &&
-                            !_config.TrustedCommands.Any(tc => 
-                                (string.IsNullOrWhiteSpace(tc.ParentProcess) || IsMatchWithWildcard(tc.ParentProcess, l.ParentProcess)) &&
-                                (!string.IsNullOrWhiteSpace(tc.CommandSnippet) && l.CommandLine.Contains(tc.CommandSnippet, StringComparison.OrdinalIgnoreCase)))
+                        var filteredLogs = logs.Where(l =>
+                        !_config.TrustedParents.Any(tp => IsMatchWithWildcard(tp, l.ParentProcess)) &&
+                        !_config.TrustedCommands.Any(tc =>
+                        (string.IsNullOrWhiteSpace(tc.ParentProcess) || IsMatchWithWildcard(tc.ParentProcess, l.ParentProcess)) &&
+                        (!string.IsNullOrWhiteSpace(tc.CommandSnippet) && l.CommandLine.Contains(tc.CommandSnippet, StringComparison.OrdinalIgnoreCase)))
                         ).ToList();
 
                         var uniqueLogs = filteredLogs
-                            .GroupBy(l => new { l.AppKey, l.ParentProcess, l.CommandLine })
-                            .Select(g => g.OrderByDescending(x => x.Timestamp).First())
-                            .OrderByDescending(l => l.Timestamp)
-                            .ToList();
+                        .GroupBy(l => new { l.AppKey, l.ParentProcess, l.CommandLine })
+                        .Select(g => g.OrderByDescending(x => x.Timestamp).First())
+                        .OrderByDescending(l => l.Timestamp)
+                        .ToList();
 
                         foreach (var log in uniqueLogs)
                         {
@@ -503,12 +504,12 @@ namespace SecureAppLocker.Manager
                 stackPanel.Children.Add(parentTextBox);
                 
                 stackPanel.Children.Add(new TextBlock { Text = "Command Snippet:", FontWeight = FontWeights.SemiBold });
-                stackPanel.Children.Add(new TextBlock 
-                { 
-                    Text = "Dynamic parameters like random session IDs or pipe names change on every launch. Please trim the command snippet below to a static, unique keyword (e.g. 'xdm-app-host.exe') so it can match future executions.", 
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
-                    FontSize = 12
+                stackPanel.Children.Add(new TextBlock
+                {
+                    Text = "Dynamic parameters like random session IDs or pipe names change on every launch. Please trim the command snippet below to a static, unique keyword (e.g. 'xdm-app-host.exe') so it can match future executions.",
+                                        TextWrapping = TextWrapping.Wrap,
+                                        Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
+                                        FontSize = 12
                 });
                 stackPanel.Children.Add(textBox);
 
@@ -583,7 +584,7 @@ namespace SecureAppLocker.Manager
                     Text = "Edit the command snippet. Keep only the static, unique keywords to match future executions.", 
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
-                    FontSize = 12
+                                        FontSize = 12
                 });
                 stackPanel.Children.Add(textBox);
 
@@ -767,13 +768,13 @@ namespace SecureAppLocker.Manager
                         originalName = fileName;
                     }
 
-                    bool isDuplicate = AppsList.Any(x => 
-                                           x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) || 
-                                           (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase))) 
-                                       || 
-                                       SystemAppsList.Any(x => 
-                                           x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) || 
-                                           (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)));
+                    bool isDuplicate = AppsList.Any(x =>
+                    x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)))
+                    ||
+                    SystemAppsList.Any(x =>
+                    x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)));
 
                     if (!isDuplicate)
                     {
@@ -797,6 +798,197 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        private async void SelectStartMenu_Click(object sender, RoutedEventArgs e)
+        {
+            SelectStartMenuButton.IsEnabled = false;
+            List<StartMenuAppEntry> scannedEntries;
+            try
+            {
+                var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var app in AppsList) excluded.Add(app.Name);
+                foreach (var app in SystemAppsList) excluded.Add(app.Name);
+                foreach (var tool in _systemTools) excluded.Add(tool.Name);
+
+                scannedEntries = await StartMenuScanner.ScanAsync(excluded);
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to scan Start Menu applications: {ex.Message}");
+                return;
+            }
+            finally
+            {
+                SelectStartMenuButton.IsEnabled = true;
+            }
+
+            if (scannedEntries.Count == 0)
+            {
+                ShowInfo("No additional Win32 applications were found in the Start Menu.");
+                return;
+            }
+
+            var visibleItems = new ObservableCollection<StartMenuPickerItem>();
+            var allItems = new List<StartMenuPickerItem>(scannedEntries.Count);
+
+            var searchBox = new TextBox
+            {
+                PlaceholderText = "Search applications...",
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+
+            var listView = new ListView
+            {
+                ItemsSource = visibleItems,
+                ItemTemplate = (DataTemplate)MainRootGrid.Resources["StartMenuItemTemplate"],
+                SelectionMode = ListViewSelectionMode.None,
+                Height = 360,
+                BorderThickness = new Thickness(1),
+                BorderBrush = AppsListView.BorderBrush,
+                CornerRadius = new CornerRadius(8)
+            };
+
+            var container = new StackPanel
+            {
+                Width = 340,
+                Children = { searchBox, listView }
+            };
+
+            var dialog = new ContentDialog
+            {
+                Title = "Select from Start Menu",
+                Content = container,
+                PrimaryButtonText = "Add Selected",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                IsPrimaryButtonEnabled = false,
+                XamlRoot = this.Content.XamlRoot
+            };
+
+            void UpdatePrimaryButtonState()
+            {
+                int selectedCount = allItems.Count(x => x.IsSelected == true);
+                dialog.IsPrimaryButtonEnabled = selectedCount > 0;
+                dialog.PrimaryButtonText = selectedCount > 0 ? $"Add Selected ({selectedCount})" : "Add Selected";
+            }
+
+            foreach (var entry in scannedEntries)
+            {
+                allItems.Add(new StartMenuPickerItem(entry, UpdatePrimaryButtonState));
+            }
+
+            void RefreshFilteredList(string query)
+            {
+                visibleItems.Clear();
+                string trimmed = query.Trim();
+
+                var matchingPrimary = new List<StartMenuPickerItem>();
+                var matchingUtilities = new List<StartMenuPickerItem>();
+
+                foreach (var item in allItems)
+                {
+                    if (!string.IsNullOrEmpty(trimmed) &&
+                        !item.DisplayName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) &&
+                        !item.ExecutableName.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (item.IsUtility)
+                        matchingUtilities.Add(item);
+                    else
+                        matchingPrimary.Add(item);
+                }
+
+                foreach (var item in matchingPrimary)
+                    visibleItems.Add(item);
+
+                if (matchingUtilities.Count > 0)
+                {
+                    visibleItems.Add(StartMenuPickerItem.CreateHeader("Uninstallers & Utilities"));
+                    foreach (var item in matchingUtilities)
+                        visibleItems.Add(item);
+                }
+            }
+
+            RefreshFilteredList(string.Empty);
+            searchBox.TextChanged += (s, args) => RefreshFilteredList(searchBox.Text);
+
+            var result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary)
+                return;
+
+            int addedCount = 0;
+            int duplicateCount = 0;
+
+            foreach (var item in allItems.Where(x => x.IsSelected == true))
+            {
+                if (TryAddExecutableToList(item.ExecutablePath))
+                    addedCount++;
+                else
+                    duplicateCount++;
+            }
+
+            if (addedCount > 0)
+            {
+                string msg = addedCount == 1
+                ? "1 application added. Click 'Save Configuration' to apply."
+                : $"{addedCount} applications added. Click 'Save Configuration' to apply.";
+                ShowSuccess(msg);
+            }
+            else if (duplicateCount > 0)
+            {
+                ShowInfo("Selected applications are already in the protection list.");
+            }
+        }
+
+        private bool TryAddExecutableToList(string filePath)
+        {
+            try
+            {
+                string fileName = System.IO.Path.GetFileName(filePath);
+                var versionInfo = System.Diagnostics.FileVersionInfo.GetVersionInfo(filePath);
+
+                string originalName = versionInfo.OriginalFilename ?? string.Empty;
+                string productName = versionInfo.ProductName ?? string.Empty;
+
+                if (productName.Contains("Windows", StringComparison.OrdinalIgnoreCase) &&
+                    productName.Contains("Operating System", StringComparison.OrdinalIgnoreCase))
+                {
+                    productName = string.Empty;
+                }
+
+                if (string.IsNullOrWhiteSpace(originalName) && string.IsNullOrWhiteSpace(productName))
+                {
+                    originalName = fileName;
+                }
+
+                bool isDuplicate = AppsList.Any(x =>
+                x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)))
+                ||
+                SystemAppsList.Any(x =>
+                x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)));
+
+                if (isDuplicate)
+                    return false;
+
+                AppsList.Add(new AppLockRule
+                {
+                    Name = fileName,
+                    OriginalFileName = originalName,
+                    ProductName = productName,
+                    IsEnabled = true
+                });
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void RemoveApp_Click(object sender, RoutedEventArgs e)
         {
             if (sender is Button btn && btn.Tag is AppLockRule appRule)
@@ -808,9 +1000,9 @@ namespace SecureAppLocker.Manager
         private async void SaveApps_Click(object sender, RoutedEventArgs e)
         {
             _config.ProtectedApps = AppsList.Concat(SystemAppsList)
-                                            .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-                                            .Select(g => g.First())
-                                            .ToList();
+            .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
             await SaveConfigAndNotifyAsync();
         }
 
@@ -843,9 +1035,9 @@ namespace SecureAppLocker.Manager
             SystemToolsContainer.Visibility = isEnabled ? Visibility.Visible : Visibility.Collapsed;
 
             _config.ProtectedApps = AppsList.Concat(SystemAppsList)
-                                            .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-                                            .Select(g => g.First())
-                                            .ToList();
+            .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
 
             await SaveConfigAndNotifyAsync(isEnabled ? "System Hardening Enabled: OS tools are locked." : "System Hardening Disabled.");
         }
@@ -1115,5 +1307,53 @@ namespace SecureAppLocker.Manager
             byte[] encryptedBytes = CryptoHelper.ProtectLocalData(input);
             return Convert.ToBase64String(encryptedBytes);
         }
+    }
+
+    public sealed class StartMenuPickerItem
+    {
+        private readonly Action? _onSelectionChanged;
+        private bool? _isSelected = false;
+
+        public bool IsHeader { get; }
+        public bool IsUtility { get; }
+        public string DisplayName { get; }
+        public string ExecutableName { get; }
+        public string ExecutablePath { get; }
+
+        public Visibility HeaderVisibility => IsHeader ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility ItemVisibility => IsHeader ? Visibility.Collapsed : Visibility.Visible;
+
+        public bool? IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (_isSelected != value)
+                {
+                    _isSelected = value;
+                    _onSelectionChanged?.Invoke();
+                }
+            }
+        }
+
+        public StartMenuPickerItem(StartMenuAppEntry entry, Action onSelectionChanged)
+        {
+            IsHeader = false;
+            IsUtility = entry.IsUtility;
+            DisplayName = entry.DisplayName;
+            ExecutableName = entry.ExecutableName;
+            ExecutablePath = entry.ExecutablePath;
+            _onSelectionChanged = onSelectionChanged;
+        }
+
+        private StartMenuPickerItem(string headerText)
+        {
+            IsHeader = true;
+            DisplayName = headerText;
+            ExecutableName = string.Empty;
+            ExecutablePath = string.Empty;
+        }
+
+        public static StartMenuPickerItem CreateHeader(string headerText) => new(headerText);
     }
 }

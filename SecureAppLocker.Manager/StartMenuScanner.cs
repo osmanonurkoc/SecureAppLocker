@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace SecureAppLocker.Manager
+{
+    public sealed class StartMenuAppEntry
+    {
+        public string DisplayName { get; set; } = string.Empty;
+        public string ExecutablePath { get; set; } = string.Empty;
+        public string ExecutableName { get; set; } = string.Empty;
+        public bool IsUtility { get; set; }
+    }
+
+    public static class StartMenuScanner
+    {
+        private const int MaxPath = 1024;
+        private const uint SlgpRawPath = 0x4;
+        private const int InstallStateLocal = 3;
+        private const int InstallStateSource = 4;
+
+        private static readonly HashSet<string> HardExcludedExecutables = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "msiexec.exe",
+            "chrome_proxy.exe",
+            "msedge_proxy.exe",
+            "update.exe"
+        };
+
+        private static readonly HashSet<string> UtilityExecutables = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "uninstall.exe",
+            "uninst.exe",
+            "uninstaller.exe",
+            "updater.exe",
+            "maintenancetool.exe",
+            "setup.exe"
+        };
+
+        public static Task<List<StartMenuAppEntry>> ScanAsync(ISet<string> excludedFileNames)
+        {
+            var tcs = new TaskCompletionSource<List<StartMenuAppEntry>>();
+
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    tcs.SetResult(ScanInternal(excludedFileNames));
+                }
+                catch (Exception ex)
+                {
+                    tcs.SetException(ex);
+                }
+            });
+
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+
+            return tcs.Task;
+        }
+
+        private static List<StartMenuAppEntry> ScanInternal(ISet<string> excludedFileNames)
+        {
+            var roots = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs)
+            }
+            .Where(p => !string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            var enumOptions = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true
+            };
+
+            var byPath = new Dictionary<string, StartMenuAppEntry>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string root in roots)
+            {
+                IEnumerable<string> shortcuts;
+                try
+                {
+                    shortcuts = Directory.EnumerateFiles(root, "*.lnk", enumOptions);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (string lnkPath in shortcuts)
+                {
+                    string displayName = Path.GetFileNameWithoutExtension(lnkPath).Trim();
+                    if (string.IsNullOrWhiteSpace(displayName))
+                        continue;
+
+                    if (!TryResolveShortcut(lnkPath, out string targetPath, out string arguments))
+                        continue;
+
+                    if (!targetPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string fileName = Path.GetFileName(targetPath);
+
+                    if (fileName.Equals("Update.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? squirrelTarget = ResolveSquirrelTarget(targetPath, arguments);
+                        if (string.IsNullOrEmpty(squirrelTarget))
+                            continue;
+
+                        targetPath = squirrelTarget;
+                        fileName = Path.GetFileName(targetPath);
+                    }
+
+                    if (!File.Exists(targetPath))
+                        continue;
+
+                    if (IsHardExcluded(fileName, excludedFileNames))
+                        continue;
+
+                    string fullPath;
+                    try
+                    {
+                        fullPath = Path.GetFullPath(targetPath);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    bool isUtility = IsUtilityEntry(displayName, fileName);
+
+                    if (byPath.TryGetValue(fullPath, out var existing))
+                    {
+                        if (existing.IsUtility && !isUtility)
+                        {
+                            existing.DisplayName = displayName;
+                            existing.IsUtility = false;
+                        }
+                        else if (existing.IsUtility == isUtility && displayName.Length < existing.DisplayName.Length)
+                        {
+                            existing.DisplayName = displayName;
+                        }
+                    }
+                    else
+                    {
+                        byPath[fullPath] = new StartMenuAppEntry
+                        {
+                            DisplayName = displayName,
+                            ExecutablePath = fullPath,
+                            ExecutableName = fileName,
+                            IsUtility = isUtility
+                        };
+                    }
+                }
+            }
+
+            return byPath.Values
+            .OrderBy(x => x.IsUtility)
+            .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        }
+
+        private static bool IsHardExcluded(string fileName, ISet<string> excludedFileNames)
+        {
+            if (fileName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (HardExcludedExecutables.Contains(fileName))
+                return true;
+
+            return excludedFileNames.Contains(fileName);
+        }
+
+        private static bool IsUtilityEntry(string displayName, string fileName)
+        {
+            if (UtilityExecutables.Contains(fileName))
+                return true;
+
+            if (fileName.StartsWith("unins", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (displayName.StartsWith("Uninstall ", StringComparison.OrdinalIgnoreCase) ||
+                displayName.StartsWith("Remove ", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            return false;
+        }
+
+        private static bool TryResolveShortcut(string lnkPath, out string targetPath, out string arguments)
+        {
+            targetPath = string.Empty;
+            arguments = string.Empty;
+
+            if (TryResolveMsiShortcut(lnkPath, out string msiTarget))
+            {
+                targetPath = msiTarget;
+                return true;
+            }
+
+            object? linkObj = null;
+            try
+            {
+                linkObj = new ShellLink();
+                var link = (IShellLinkW)linkObj;
+                var persistFile = (IPersistFile)linkObj;
+
+                persistFile.Load(lnkPath, 0);
+
+                var pathBuilder = new StringBuilder(MaxPath);
+                int hr = link.GetPath(pathBuilder, pathBuilder.Capacity, IntPtr.Zero, 0);
+                string resolved = hr == 0 ? Environment.ExpandEnvironmentVariables(pathBuilder.ToString().Trim()) : string.Empty;
+
+                if (string.IsNullOrWhiteSpace(resolved) || !File.Exists(resolved))
+                {
+                    pathBuilder.Clear();
+                    if (link.GetPath(pathBuilder, pathBuilder.Capacity, IntPtr.Zero, SlgpRawPath) == 0)
+                    {
+                        string rawResolved = Environment.ExpandEnvironmentVariables(pathBuilder.ToString().Trim());
+                        if (!string.IsNullOrWhiteSpace(rawResolved))
+                            resolved = rawResolved;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(resolved))
+                    return false;
+
+                var argsBuilder = new StringBuilder(MaxPath);
+                if (link.GetArguments(argsBuilder, argsBuilder.Capacity) == 0)
+                    arguments = argsBuilder.ToString().Trim();
+
+                targetPath = resolved;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (linkObj != null && Marshal.IsComObject(linkObj))
+                    Marshal.FinalReleaseComObject(linkObj);
+            }
+        }
+
+        private static bool TryResolveMsiShortcut(string lnkPath, out string targetPath)
+        {
+            targetPath = string.Empty;
+            try
+            {
+                var productCode = new StringBuilder(39);
+                var featureId = new StringBuilder(39);
+                var componentCode = new StringBuilder(39);
+
+                if (MsiGetShortcutTargetW(lnkPath, productCode, featureId, componentCode) != 0)
+                    return false;
+
+                var pathBuf = new StringBuilder(MaxPath);
+                int pathLen = pathBuf.Capacity;
+                int state = MsiGetComponentPathW(productCode.ToString(), componentCode.ToString(), pathBuf, ref pathLen);
+
+                if (state == InstallStateLocal || state == InstallStateSource)
+                {
+                    string candidate = pathBuf.ToString().Trim();
+                    if (candidate.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
+                    {
+                        targetPath = candidate;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
+
+        private static string? ResolveSquirrelTarget(string updateExePath, string arguments)
+        {
+            if (string.IsNullOrWhiteSpace(arguments))
+                return null;
+
+            int idx = arguments.IndexOf("--processStart", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+                return null;
+
+            int pos = idx + "--processStart".Length;
+            while (pos < arguments.Length && (arguments[pos] == ' ' || arguments[pos] == '='))
+                pos++;
+
+            if (pos >= arguments.Length)
+                return null;
+
+            string exeToken;
+            if (arguments[pos] == '"')
+            {
+                pos++;
+                int endQuote = arguments.IndexOf('"', pos);
+                if (endQuote < 0)
+                    return null;
+                exeToken = arguments.Substring(pos, endQuote - pos);
+            }
+            else
+            {
+                int endSpace = arguments.IndexOf(' ', pos);
+                exeToken = endSpace < 0 ? arguments.Substring(pos) : arguments.Substring(pos, endSpace - pos);
+            }
+
+            string exeFileName = Path.GetFileName(exeToken.Trim());
+            if (!exeFileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                exeFileName.Equals("Update.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            string? baseDir = Path.GetDirectoryName(updateExePath);
+            if (string.IsNullOrEmpty(baseDir) || !Directory.Exists(baseDir))
+                return null;
+
+            try
+            {
+                var appDirs = Directory.EnumerateDirectories(baseDir, "app-*")
+                .Select(dir => new
+                {
+                    DirPath = dir,
+                    AppVersion = TryParseAppVersion(Path.GetFileName(dir)),
+                        LastWrite = Directory.GetLastWriteTimeUtc(dir)
+                })
+                .OrderByDescending(x => x.AppVersion)
+                .ThenByDescending(x => x.LastWrite);
+
+                foreach (var dir in appDirs)
+                {
+                    string candidate = Path.Combine(dir.DirPath, exeFileName);
+                    if (File.Exists(candidate))
+                        return candidate;
+                }
+
+                string directCandidate = Path.Combine(baseDir, exeFileName);
+                if (File.Exists(directCandidate))
+                    return directCandidate;
+            }
+            catch
+            {
+            }
+
+            return null;
+        }
+
+        private static Version? TryParseAppVersion(string folderName)
+        {
+            if (folderName.Length <= 4)
+                return null;
+
+            string raw = folderName.Substring(4);
+            int suffixIdx = raw.IndexOf('-');
+            if (suffixIdx > 0)
+                raw = raw.Substring(0, suffixIdx);
+
+            return Version.TryParse(raw, out var version) ? version : null;
+        }
+
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        private static extern uint MsiGetShortcutTargetW(
+            string szShortcutTarget,
+            StringBuilder szProductCode,
+            StringBuilder szFeatureId,
+            StringBuilder szComponentCode);
+
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        private static extern int MsiGetComponentPathW(
+            string szProduct,
+            string szComponent,
+            StringBuilder lpPathBuf,
+            ref int pcchBuf);
+
+        [ComImport]
+        [Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink
+        {
+        }
+
+        [ComImport]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        [Guid("000214F9-0000-0000-C000-000000000046")]
+        private interface IShellLinkW
+        {
+            [PreserveSig]
+            int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, IntPtr pfd, uint fFlags);
+            [PreserveSig]
+            int GetIDList(out IntPtr ppidl);
+            [PreserveSig]
+            int SetIDList(IntPtr pidl);
+            [PreserveSig]
+            int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+            [PreserveSig]
+            int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+            [PreserveSig]
+            int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+            [PreserveSig]
+            int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+            [PreserveSig]
+            int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+            [PreserveSig]
+            int SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+            [PreserveSig]
+            int GetHotkey(out short pwHotkey);
+            [PreserveSig]
+            int SetHotkey(short wHotkey);
+            [PreserveSig]
+            int GetShowCmd(out int piShowCmd);
+            [PreserveSig]
+            int SetShowCmd(int iShowCmd);
+            [PreserveSig]
+            int GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+            [PreserveSig]
+            int SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+            [PreserveSig]
+            int SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+            [PreserveSig]
+            int Resolve(IntPtr hwnd, uint fFlags);
+            [PreserveSig]
+            int SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+        }
+    }
+}
