@@ -12,6 +12,7 @@ using Microsoft.UI.Windowing;
 using Windows.Graphics;
 using WinRT.Interop;
 using SecureAppLocker.Core;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Runtime.InteropServices;
 
@@ -1223,9 +1224,8 @@ namespace SecureAppLocker.Manager
 
         private string GenerateRecoveryCode()
         {
-            var random = new Random();
-            string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-            return new string(Enumerable.Repeat(chars, 16).Select(s => s[random.Next(s.Length)]).ToArray());
+            const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            return RandomNumberGenerator.GetString(chars, 16);
         }
 
         private async System.Threading.Tasks.Task SaveConfigAndNotifyAsync(string message = "Configuration saved successfully.")
