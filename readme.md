@@ -60,6 +60,7 @@ While the core background service is designed to trigger a system BSOD if forcef
 ## ✨ Key Features
 
 * **🎛️ Master Protection Switch & Logging:** Need to quickly disable the system for a gaming session or a heavy workflow? Use the global toggle switch on the Manager dashboard to instantly arm or disarm all application locks without losing your configured apps. You can also toggle the logging switch on or off from the security settings depending on your preference.
+* **📋 Start Menu App Picker:** Quickly lock installed Win32 applications using the built-in Start Menu scanner with search and multi-select, or browse for any `.exe` manually.
 * **🛡️ System Tools Hardening:** Instantly protect critical operating system binaries to prevent local administrators from easily bypassing the locker.
 * **🔒 Strict Parent-Child Process Validation:** The background service uses NTDLL to trace the execution tree of any launched process. If a protected application is spawned by a parent process that is currently unlocked or explicitly trusted, the password prompt is bypassed. This ensures legitimate wrapper scripts and background environments function uninterrupted, while unauthorized invocations remain blocked.
 * **🔍 Audit Logging & Trusted Exceptions UI:** Gain precise control over when locked applications can be invoked by other programs. When an unauthorized background call is intercepted (e.g., a browser extension calling `cmd.exe`), the service silently blocks the process and logs the event instead of throwing a password prompt. You can review these logs in the "Audit Logs" tab and choose to "Trust Parent" or "Trust Command" to selectively whitelist specific executions. You can also use the "Clear All" or individual "Ignore" buttons to manage and clean up your log history.
@@ -86,7 +87,7 @@ While the core background service is designed to trigger a system BSOD if forcef
 2. **Install & Secure:** Run the setup. **Crucial:** During installation, you will be required to set an *Uninstall Password*. Keep this safe! This step also installs the UI components and registers the `SecureAppLocker` background service with Windows.
 3. **First Launch:** Open **SecureAppLocker Manager** from your Start menu. **Important Note:** The default Master Password is **`1234`**. You will need this to authenticate and access the manager interface for the very first time. 
 4. **Change Master Password:** Once inside, it is highly recommended to change the default password immediately via the settings. Make sure to safely save the generated Recovery Key.
-5. **Add Protected Apps:** The Master Protection Switch is toggled **ON** by default upon launch. Simply use the "Browse" button to securely select target executables. The manager will automatically read the application's internal metadata for accurate tracking.
+5. **Add Protected Apps:** The Master Protection Switch is toggled **ON** by default upon launch. Use **Select from Start Menu...** to pick installed Win32 apps from a searchable list, or click **Browse & Add Executable...** to add any `.exe` manually. The manager automatically reads the executable's internal metadata for accurate tracking.
 
 ## 🧠 How It Works (Under the Hood)
 
