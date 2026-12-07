@@ -82,6 +82,14 @@
 				</NavigationViewItem>
 			</NavigationView.MenuItems>
 
+			<NavigationView.FooterMenuItems>
+				<NavigationViewItem x:Name="NavAboutItem" Content="About" Tag="About">
+					<NavigationViewItem.Icon>
+						<FontIcon Glyph="&#xE946;" />
+					</NavigationViewItem.Icon>
+				</NavigationViewItem>
+			</NavigationView.FooterMenuItems>
+
 			<Grid>
 				<Grid.RowDefinitions>
 					<RowDefinition Height="Auto" />
@@ -397,6 +405,45 @@
 										</DataTemplate>
 									</ListView.ItemTemplate>
 								</ListView>
+							</StackPanel>
+						</StackPanel>
+
+						<!-- About Page -->
+						<StackPanel x:Name="AboutPage" Spacing="16" Visibility="Collapsed">
+							<StackPanel Spacing="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<Grid ColumnSpacing="16">
+									<Grid.ColumnDefinitions>
+										<ColumnDefinition Width="Auto" />
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="Auto" />
+									</Grid.ColumnDefinitions>
+
+									<Image Grid.Column="0" Source="ms-appx:///Assets/logo.png" Width="48" Height="48" VerticalAlignment="Center" />
+
+									<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+										<TextBlock Text="SecureAppLocker" Style="{ThemeResource SubtitleTextBlockStyle}" FontWeight="SemiBold" />
+										<TextBlock x:Name="AboutVersionText" Text="Version 1.2.0" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+										<TextBlock Text="System-level application locker for Windows by Osman Onur Koç" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+									</StackPanel>
+
+									<Button x:Name="CopyVersionButton" Grid.Column="2" Content="Copy version" Click="CopyVersion_Click" VerticalAlignment="Center" />
+								</Grid>
+							</StackPanel>
+
+							<StackPanel Spacing="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<TextBlock Text="Links &amp; Resources" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+								<StackPanel Spacing="2">
+									<HyperlinkButton Content="GitHub Repository" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker" Padding="4,6" />
+									<HyperlinkButton Content="Releases &amp; Changelog" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/releases" Padding="4,6" />
+									<HyperlinkButton Content="Report an Issue" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/issues" Padding="4,6" />
+									<HyperlinkButton Content="Developer Website (osmanonurkoc.com)" NavigateUri="https://www.osmanonurkoc.com" Padding="4,6" />
+								</StackPanel>
+							</StackPanel>
+
+							<StackPanel Spacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<TextBlock Text="License" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+								<TextBlock Text="SecureAppLocker is open-source software released under the MIT License." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								<HyperlinkButton Content="View MIT License on GitHub" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/blob/main/LICENSE" Padding="4,4" />
 							</StackPanel>
 						</StackPanel>
 					</StackPanel>

@@ -14,6 +14,7 @@ using SecureAppLocker.Core;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Runtime.InteropServices;
+using System.Reflection;
 
 namespace SecureAppLocker.Manager
 {
@@ -72,6 +73,7 @@ namespace SecureAppLocker.Manager
             this.Closed += (s, e) => { _pauseTimer.Stop(); Environment.Exit(0); };
 
             LoadConfiguration();
+            LoadAboutInfo();
 
             if (this.Content is FrameworkElement rootElement)
             {
@@ -691,7 +693,7 @@ namespace SecureAppLocker.Manager
 
         private void MainNavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
         {
-            if (AuditPage == null || args.SelectedItem is not NavigationViewItem selectedItem)
+            if (AboutPage == null || args.SelectedItem is not NavigationViewItem selectedItem)
                 return;
 
             AppsPage.Visibility = Visibility.Collapsed;
@@ -700,6 +702,7 @@ namespace SecureAppLocker.Manager
             PasswordPage.Visibility = Visibility.Collapsed;
             BackupLogsPage.Visibility = Visibility.Collapsed;
             AuditPage.Visibility = Visibility.Collapsed;
+            AboutPage.Visibility = Visibility.Collapsed;
 
             StatusInfoBar.IsOpen = false;
 
@@ -731,9 +734,49 @@ namespace SecureAppLocker.Manager
                     LoadAuditLogs();
                     AuditPage.Visibility = Visibility.Visible;
                     break;
+                case "About":
+                    PageTitleText.Text = "About";
+                    AboutPage.Visibility = Visibility.Visible;
+                    break;
             }
 
             ContentScrollViewer?.ChangeView(null, 0, null, true);
+        }
+
+        private static string GetCurrentAppVersion()
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            string? infoVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(infoVersion))
+            {
+                int plusIndex = infoVersion.IndexOf('+');
+                return plusIndex >= 0 ? infoVersion.Substring(0, plusIndex) : infoVersion;
+            }
+
+            Version? version = assembly.GetName().Version;
+            return version != null ? $"{version.Major}.{version.Minor}.{version.Build}" : "1.0.0";
+        }
+
+        private void LoadAboutInfo()
+        {
+            if (AboutVersionText != null)
+            {
+                AboutVersionText.Text = $"Version {GetCurrentAppVersion()}";
+            }
+        }
+
+        private async void CopyVersion_Click(object sender, RoutedEventArgs e)
+        {
+            var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            dp.SetText($"SecureAppLocker {GetCurrentAppVersion()}");
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+
+            if (CopyVersionButton != null)
+            {
+                CopyVersionButton.Content = "Copied!";
+                await Task.Delay(1500);
+                CopyVersionButton.Content = "Copy version";
+            }
         }
 
         // Win32 Native File Dialog implementation to bypass WinUI 3 Elevation/Admin limits
