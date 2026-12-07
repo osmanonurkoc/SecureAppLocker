@@ -6,7 +6,6 @@ using System.Text.RegularExpressions;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
@@ -65,6 +64,7 @@ namespace SecureAppLocker.Manager
 
             this.SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
             AppsListView.ItemsSource = AppsList;
+            MainNavView.SelectedItem = NavAppsItem;
             
             CustomizeWindowStructure();
 
@@ -238,8 +238,14 @@ namespace SecureAppLocker.Manager
             WindowId wndId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hWnd);
             AppWindow appWindow = AppWindow.GetFromWindowId(wndId);
 
-            int width = 450;
-            int height = 750;
+            int width = 920;
+            int height = 660;
+
+            if (appWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.PreferredMinimumWidth = 760;
+                presenter.PreferredMinimumHeight = 520;
+            }
 
             var displayArea = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(wndId, Microsoft.UI.Windowing.DisplayAreaFallback.Primary);
             if (displayArea != null)
@@ -258,6 +264,8 @@ namespace SecureAppLocker.Manager
                 var titleBar = appWindow.TitleBar;
                 titleBar.ExtendsContentIntoTitleBar = true;
                 titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+                titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+                this.SetTitleBar(AppTitleBar);
             }
         }
 
@@ -271,7 +279,12 @@ namespace SecureAppLocker.Manager
                 DeactivateSwitch.IsOn = _config.IsActive;
                 DeactivateSwitch.Toggled += DeactivateSwitch_Toggled;
             }
-            if (EnableLoggingSwitch != null) EnableLoggingSwitch.IsOn = _config.EnableLogging;
+            if (EnableLoggingSwitch != null)
+            {
+                EnableLoggingSwitch.Toggled -= EnableLoggingSwitch_Toggled;
+                EnableLoggingSwitch.IsOn = _config.EnableLogging;
+                EnableLoggingSwitch.Toggled += EnableLoggingSwitch_Toggled;
+            }
 
             if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
             {
@@ -676,40 +689,51 @@ namespace SecureAppLocker.Manager
             ShowInfo("Audit logs refreshed.");
         }
 
-        private void SegmentedToggle_Click(object sender, RoutedEventArgs e)
+        private void MainNavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
         {
-            if (sender is Microsoft.UI.Xaml.Controls.Primitives.ToggleButton clickedToggle)
+            if (AuditPage == null || args.SelectedItem is not NavigationViewItem selectedItem)
+                return;
+
+            AppsPage.Visibility = Visibility.Collapsed;
+            ProtectionPage.Visibility = Visibility.Collapsed;
+            UsbKeysPage.Visibility = Visibility.Collapsed;
+            PasswordPage.Visibility = Visibility.Collapsed;
+            BackupLogsPage.Visibility = Visibility.Collapsed;
+            AuditPage.Visibility = Visibility.Collapsed;
+
+            StatusInfoBar.IsOpen = false;
+
+            switch (selectedItem.Tag?.ToString())
             {
-                NavApps.IsChecked = clickedToggle == NavApps;
-                NavSecurity.IsChecked = clickedToggle == NavSecurity;
-                NavPassword.IsChecked = clickedToggle == NavPassword;
-                
-                var navAudit = MainRootGrid.FindName("NavAudit") as ToggleButton;
-                if (navAudit != null) navAudit.IsChecked = clickedToggle == navAudit;
-
-                AppsPage.Visibility = Visibility.Collapsed;
-                SecurityPage.Visibility = Visibility.Collapsed;
-                PasswordPage.Visibility = Visibility.Collapsed;
-                
-                var auditPage = MainRootGrid.FindName("AuditPage") as StackPanel;
-                if (auditPage != null) auditPage.Visibility = Visibility.Collapsed;
-                
-                StatusInfoBar.IsOpen = false;
-
-                switch (clickedToggle.Tag?.ToString())
-                {
-                    case "Apps": AppsPage.Visibility = Visibility.Visible; break;
-                    case "Security":
-                        SecurityPage.Visibility = Visibility.Visible;
-                        RefreshUsbStatusAsync();
-                        break;
-                    case "Password": PasswordPage.Visibility = Visibility.Visible; break;
-                    case "Audit": 
-                        LoadAuditLogs();
-                        if (auditPage != null) auditPage.Visibility = Visibility.Visible;
-                        break;
-                }
+                case "Apps":
+                    PageTitleText.Text = "Apps";
+                    AppsPage.Visibility = Visibility.Visible;
+                    break;
+                case "Protection":
+                    PageTitleText.Text = "Protection";
+                    ProtectionPage.Visibility = Visibility.Visible;
+                    break;
+                case "UsbKeys":
+                    PageTitleText.Text = "USB Keys";
+                    UsbKeysPage.Visibility = Visibility.Visible;
+                    RefreshUsbStatusAsync();
+                    break;
+                case "Password":
+                    PageTitleText.Text = "Password";
+                    PasswordPage.Visibility = Visibility.Visible;
+                    break;
+                case "BackupLogs":
+                    PageTitleText.Text = "Backup & Logs";
+                    BackupLogsPage.Visibility = Visibility.Visible;
+                    break;
+                case "Audit":
+                    PageTitleText.Text = "Audit Logs";
+                    LoadAuditLogs();
+                    AuditPage.Visibility = Visibility.Visible;
+                    break;
             }
+
+            ContentScrollViewer?.ChangeView(null, 0, null, true);
         }
 
         // Win32 Native File Dialog implementation to bypass WinUI 3 Elevation/Admin limits
@@ -1081,8 +1105,18 @@ namespace SecureAppLocker.Manager
 
             _config.TimeoutMinutes = (int)TimeoutNumberBox.Value;
             _config.PollingIntervalMs = (int)PollingIntervalBox.Value;
-            _config.EnableLogging = EnableLoggingSwitch.IsOn;
-            await SaveConfigAndNotifyAsync("Security Settings saved successfully.");
+            await SaveConfigAndNotifyAsync("Protection settings saved successfully.");
+        }
+
+        private async void EnableLoggingSwitch_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_config == null || EnableLoggingSwitch == null) return;
+
+            if (_config.EnableLogging != EnableLoggingSwitch.IsOn)
+            {
+                _config.EnableLogging = EnableLoggingSwitch.IsOn;
+                await SaveConfigAndNotifyAsync(_config.EnableLogging ? "File Activity Logging enabled." : "File Activity Logging disabled.");
+            }
         }
 
         private static readonly System.Text.Json.JsonSerializerOptions BackupJsonOptions = new()
