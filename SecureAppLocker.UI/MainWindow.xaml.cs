@@ -40,6 +40,8 @@ namespace SecureAppLocker.UI
 		private void ParseCommandLineArguments()
 		{
 			string[] args = Environment.GetCommandLineArgs();
+			string? trustedRunTarget = null;
+
 			for (int i = 0; i < args.Length; i++)
 			{
 				if (args[i].Equals("--elevated", StringComparison.OrdinalIgnoreCase))
@@ -49,9 +51,13 @@ namespace SecureAppLocker.UI
 				else if (args[i].Equals("--trusted-run", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
 				{
 					_isTrustedRun = true;
-					string target = args[i + 1];
-					UpdatePrompt("TRUSTED_RUN_MODE", Path.GetFileName(target), target);
+					trustedRunTarget = args[i + 1];
 				}
+			}
+
+			if (_isTrustedRun && !string.IsNullOrEmpty(trustedRunTarget))
+			{
+				UpdatePrompt("TRUSTED_RUN_MODE", Path.GetFileName(trustedRunTarget), trustedRunTarget);
 			}
 		}
 
@@ -71,6 +77,7 @@ namespace SecureAppLocker.UI
 			
 			PasswordInput.Password = string.Empty;
 			PasswordInput.Header = string.Empty;
+			RunAsAdminCheckBox.IsChecked = _isElevated;
 
 			ExtractAndDisplayIcon(targetPath);
 		}
@@ -120,7 +127,7 @@ namespace SecureAppLocker.UI
 			AppWindow appWindow = AppWindow.GetFromWindowId(wndId);
 
 			int width = 460;
-			int height = 280;
+			int height = 320;
 
 			var displayArea = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(wndId, Microsoft.UI.Windowing.DisplayAreaFallback.Primary);
 			if (displayArea != null)
@@ -184,6 +191,7 @@ namespace SecureAppLocker.UI
 			if (string.IsNullOrEmpty(enteredPassword)) return;
 
 			PasswordInput.IsEnabled = false;
+			RunAsAdminCheckBox.IsEnabled = false;
 			PasswordInput.Header = "Verifying...";
 			
 			string? response = null;
@@ -215,9 +223,11 @@ namespace SecureAppLocker.UI
 
 			// Handle the UI logic safely OUTSIDE the try-catch block
 			PasswordInput.IsEnabled = true;
+			RunAsAdminCheckBox.IsEnabled = true;
 
 			if (response == "SUCCESS")
 			{
+				bool runAsAdmin = RunAsAdminCheckBox.IsChecked == true;
 				var (launchTarget, workingDir) = ResolveLaunchTarget();
 				if (!string.IsNullOrEmpty(launchTarget))
 				{
@@ -230,7 +240,7 @@ namespace SecureAppLocker.UI
 							WorkingDirectory = workingDir
 						};
 
-						if (_isElevated)
+						if (runAsAdmin)
 						{
 							psi.Verb = "runas";
 						}

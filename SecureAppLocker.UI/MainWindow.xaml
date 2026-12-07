@@ -44,6 +44,9 @@
 					<PasswordBox x:Name="PasswordInput" 
                                  PlaceholderText="Enter master password" 
                                  KeyDown="PasswordInput_KeyDown"/>
+					<CheckBox x:Name="RunAsAdminCheckBox" 
+                              Content="Run as Administrator" 
+                              Margin="0,2,0,0"/>
 				</StackPanel>
 			</Grid>
 		</StackPanel>
