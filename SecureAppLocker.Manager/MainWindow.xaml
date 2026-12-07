@@ -87,6 +87,9 @@
 					<NavigationViewItem.Icon>
 						<FontIcon Glyph="&#xE946;" />
 					</NavigationViewItem.Icon>
+					<NavigationViewItem.InfoBadge>
+						<InfoBadge x:Name="AboutUpdateBadge" Visibility="Collapsed" />
+					</NavigationViewItem.InfoBadge>
 				</NavigationViewItem>
 			</NavigationView.FooterMenuItems>
 
@@ -427,6 +430,26 @@
 									</StackPanel>
 
 									<Button x:Name="CopyVersionButton" Grid.Column="2" Content="Copy version" Click="CopyVersion_Click" VerticalAlignment="Center" />
+								</Grid>
+							</StackPanel>
+
+							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<Grid ColumnSpacing="12">
+									<Grid.ColumnDefinitions>
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="Auto" />
+									</Grid.ColumnDefinitions>
+
+									<StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+										<TextBlock Text="Updates" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+										<TextBlock x:Name="UpdateStatusText" Text="Check GitHub for the latest release." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+									</StackPanel>
+
+									<StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+										<ProgressRing x:Name="UpdateProgressRing" Width="18" Height="18" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
+										<Button x:Name="DownloadUpdateButton" Content="Download on GitHub" Style="{ThemeResource AccentButtonStyle}" Click="DownloadUpdate_Click" Visibility="Collapsed" />
+										<Button x:Name="CheckUpdatesButton" Content="Check for Updates" Click="CheckUpdates_Click" />
+									</StackPanel>
 								</Grid>
 							</StackPanel>
 

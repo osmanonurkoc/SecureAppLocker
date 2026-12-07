@@ -22,6 +22,8 @@ namespace SecureAppLocker.Manager
     {
         private LockerConfig _config = new LockerConfig();
         private readonly DispatcherTimer _pauseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private string? _latestReleaseUrl;
+        private bool _isCheckingUpdates;
         public ObservableCollection<AppLockRule> AppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AppLockRule> SystemAppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AuditLogEntry> AuditLogs { get; set; } = new ObservableCollection<AuditLogEntry>();
@@ -129,6 +131,7 @@ namespace SecureAppLocker.Manager
                 if (result == ContentDialogResult.Primary && isAuthenticated)
                 {
                     MainRootGrid.Visibility = Visibility.Visible;
+                    _ = CheckForUpdatesAsync(silent: true);
                     return;
                 }
                 else if (result == ContentDialogResult.Secondary)
@@ -137,6 +140,7 @@ namespace SecureAppLocker.Manager
                     if (recovered)
                     {
                         MainRootGrid.Visibility = Visibility.Visible;
+                        _ = CheckForUpdatesAsync(silent: true);
                         return;
                     }
                 }
@@ -776,6 +780,108 @@ namespace SecureAppLocker.Manager
                 CopyVersionButton.Content = "Copied!";
                 await Task.Delay(1500);
                 CopyVersionButton.Content = "Copy version";
+            }
+        }
+
+        private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+        {
+            await CheckForUpdatesAsync(silent: false);
+        }
+
+        private void DownloadUpdate_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_latestReleaseUrl))
+                return;
+
+            if (!Uri.TryCreate(_latestReleaseUrl, UriKind.Absolute, out var uri) ||
+                !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = uri.AbsoluteUri,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to open release page: {ex.Message}");
+            }
+        }
+
+        private async Task CheckForUpdatesAsync(bool silent)
+        {
+            if (_isCheckingUpdates)
+                return;
+
+            _isCheckingUpdates = true;
+
+            if (CheckUpdatesButton != null) CheckUpdatesButton.IsEnabled = false;
+            if (!silent)
+            {
+                if (UpdateProgressRing != null)
+                {
+                    UpdateProgressRing.IsActive = true;
+                    UpdateProgressRing.Visibility = Visibility.Visible;
+                }
+                if (UpdateStatusText != null)
+                {
+                    UpdateStatusText.Text = "Checking for updates...";
+                    UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+                }
+            }
+
+            try
+            {
+                var result = await UpdateChecker.CheckLatestReleaseAsync(GetCurrentAppVersion());
+
+                if (result.Success)
+                {
+                    if (result.IsUpdateAvailable)
+                    {
+                        _latestReleaseUrl = result.ReleaseUrl;
+                        if (AboutUpdateBadge != null) AboutUpdateBadge.Visibility = Visibility.Visible;
+                        if (DownloadUpdateButton != null) DownloadUpdateButton.Visibility = Visibility.Visible;
+                        if (UpdateStatusText != null)
+                        {
+                            UpdateStatusText.Text = $"Update available: v{result.LatestVersion} (current: v{result.CurrentVersion}).";
+                            UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+                        }
+                    }
+                    else
+                    {
+                        _latestReleaseUrl = null;
+                        if (AboutUpdateBadge != null) AboutUpdateBadge.Visibility = Visibility.Collapsed;
+                        if (DownloadUpdateButton != null) DownloadUpdateButton.Visibility = Visibility.Collapsed;
+                        if (UpdateStatusText != null)
+                        {
+                            UpdateStatusText.Text = $"You're up to date (v{result.CurrentVersion}).";
+                            UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+                        }
+                    }
+                }
+                else if (!silent)
+                {
+                    if (UpdateStatusText != null)
+                    {
+                        UpdateStatusText.Text = result.ErrorMessage;
+                        UpdateStatusText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+                    }
+                }
+            }
+            finally
+            {
+                _isCheckingUpdates = false;
+                if (CheckUpdatesButton != null) CheckUpdatesButton.IsEnabled = true;
+                if (UpdateProgressRing != null)
+                {
+                    UpdateProgressRing.IsActive = false;
+                    UpdateProgressRing.Visibility = Visibility.Collapsed;
+                }
             }
         }
 
