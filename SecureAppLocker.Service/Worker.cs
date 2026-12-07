@@ -232,7 +232,34 @@ namespace SecureAppLocker.Service
 				HashSet<int> currentTickPids = new HashSet<int>();
 				var currentConfig = _appConfig;
 
-				if (currentConfig.IsActive && currentConfig.ProtectedApps.Count > 0)
+				if (currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow >= currentConfig.PausedUntilUtc.Value)
+				{
+					currentConfig.PausedUntilUtc = null;
+					try
+					{
+						ConfigManager.SaveConfigLocal(currentConfig);
+					}
+					catch (Exception ex)
+					{
+						_logger.LogDebug($"Failed to persist auto-rearm state: {ex.Message}");
+					}
+
+					if (currentConfig.IsActive)
+					{
+						_authCache.Clear();
+						_approvedPids.Clear();
+						_safePids.Clear();
+						_logger.LogInformation("Timed pause expired. Protection automatically resumed.");
+						if (currentConfig.EnableLogging)
+						{
+							LogManager.WriteLog("AUTO_REARM", "ALL", "Timed pause expired; protection resumed.");
+						}
+					}
+				}
+
+				bool isTimedPaused = currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value;
+
+				if (currentConfig.IsActive && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
 				{
 					var activeApps = currentConfig.ProtectedApps.Where(a => a.IsEnabled).ToList();
 					var allProcs = Process.GetProcesses();

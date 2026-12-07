@@ -112,6 +112,28 @@
 						<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="16" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 							<TextBlock Text="Master Protection Switch" Style="{ThemeResource BodyStrongTextBlockStyle}" />
 							<ToggleSwitch x:Name="DeactivateSwitch" OnContent="Active" OffContent="Disabled" IsOn="True" Toggled="DeactivateSwitch_Toggled" HorizontalAlignment="Left"/>
+
+							<StackPanel x:Name="TimedPauseContainer" Spacing="8" Margin="0,4,0,0">
+								<Border BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,0,0,4" />
+								<TextBlock Text="Temporary Pause (Auto-Rearm)" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+								<Grid ColumnSpacing="6">
+									<Grid.ColumnDefinitions>
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="*" />
+									</Grid.ColumnDefinitions>
+									<Button Grid.Column="0" Content="5m" Tag="5" Click="PauseProtection_Click" HorizontalAlignment="Stretch" />
+									<Button Grid.Column="1" Content="15m" Tag="15" Click="PauseProtection_Click" HorizontalAlignment="Stretch" />
+									<Button Grid.Column="2" Content="30m" Tag="30" Click="PauseProtection_Click" HorizontalAlignment="Stretch" />
+									<Button Grid.Column="3" Content="60m" Tag="60" Click="PauseProtection_Click" HorizontalAlignment="Stretch" />
+								</Grid>
+
+								<StackPanel x:Name="PauseStatusPanel" Spacing="8" Visibility="Collapsed" Margin="0,4,0,0">
+									<TextBlock x:Name="PauseStatusText" FontSize="12" Foreground="Orange" TextWrapping="Wrap" />
+									<Button Content="Resume Now" Style="{ThemeResource AccentButtonStyle}" Click="ResumeProtection_Click" HorizontalAlignment="Stretch" />
+								</StackPanel>
+							</StackPanel>
 						</StackPanel>
 
 						<!-- System Hardening Switch -->

@@ -21,6 +21,7 @@ namespace SecureAppLocker.Manager
     public sealed partial class MainWindow : Window
     {
         private LockerConfig _config = new LockerConfig();
+        private readonly DispatcherTimer _pauseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         public ObservableCollection<AppLockRule> AppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AppLockRule> SystemAppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AuditLogEntry> AuditLogs { get; set; } = new ObservableCollection<AuditLogEntry>();
@@ -66,7 +67,8 @@ namespace SecureAppLocker.Manager
             
             CustomizeWindowStructure();
 
-            this.Closed += (s, e) => { Environment.Exit(0); };
+            _pauseTimer.Tick += PauseTimer_Tick;
+            this.Closed += (s, e) => { _pauseTimer.Stop(); Environment.Exit(0); };
 
             LoadConfiguration();
 
@@ -262,8 +264,19 @@ namespace SecureAppLocker.Manager
         {
             _config = ConfigManager.LoadConfig();
 
-            if (DeactivateSwitch != null) DeactivateSwitch.IsOn = _config.IsActive;
+            if (DeactivateSwitch != null)
+            {
+                DeactivateSwitch.Toggled -= DeactivateSwitch_Toggled;
+                DeactivateSwitch.IsOn = _config.IsActive;
+                DeactivateSwitch.Toggled += DeactivateSwitch_Toggled;
+            }
             if (EnableLoggingSwitch != null) EnableLoggingSwitch.IsOn = _config.EnableLogging;
+
+            if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
+            {
+                _config.PausedUntilUtc = null;
+            }
+            UpdatePauseUiState();
 
             AppsList.Clear();
             SystemAppsList.Clear();
@@ -1563,6 +1576,11 @@ namespace SecureAppLocker.Manager
                 freshConfig.PollingIntervalMs = _config.PollingIntervalMs;
                 freshConfig.UnlockMode = _config.UnlockMode;
                 freshConfig.IsActive = _config.IsActive;
+                if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
+                {
+                    _config.PausedUntilUtc = null;
+                }
+                freshConfig.PausedUntilUtc = _config.PausedUntilUtc;
                 freshConfig.EnableLogging = _config.EnableLogging;
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
@@ -1608,8 +1626,75 @@ namespace SecureAppLocker.Manager
             if (_config.IsActive != DeactivateSwitch.IsOn)
             {
                 _config.IsActive = DeactivateSwitch.IsOn;
+                _config.PausedUntilUtc = null;
+                UpdatePauseUiState();
                 await SaveConfigAndNotifyAsync(_config.IsActive ? "Protection Activated." : "Protection Deactivated.");
             }
+        }
+
+        private async void PauseProtection_Click(object sender, RoutedEventArgs e)
+        {
+            if (_config == null || !_config.IsActive) return;
+
+            if (sender is Button btn && btn.Tag is string tag && int.TryParse(tag, out int minutes) && minutes > 0)
+            {
+                _config.PausedUntilUtc = DateTime.UtcNow.AddMinutes(minutes);
+                UpdatePauseUiState();
+                await SaveConfigAndNotifyAsync($"Protection paused for {minutes} minutes. It will auto-rearm automatically.");
+            }
+        }
+
+        private async void ResumeProtection_Click(object sender, RoutedEventArgs e)
+        {
+            if (_config == null) return;
+
+            _config.PausedUntilUtc = null;
+            UpdatePauseUiState();
+            await SaveConfigAndNotifyAsync("Protection resumed.");
+        }
+
+        private void PauseTimer_Tick(object? sender, object e)
+        {
+            if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
+            {
+                _config.PausedUntilUtc = null;
+                UpdatePauseUiState();
+                ShowSuccess("Timed pause expired. Protection is active again.");
+                return;
+            }
+
+            UpdatePauseUiState();
+        }
+
+        private void UpdatePauseUiState()
+        {
+            if (TimedPauseContainer == null || PauseStatusPanel == null || PauseStatusText == null)
+                return;
+
+            TimedPauseContainer.Visibility = _config.IsActive ? Visibility.Visible : Visibility.Collapsed;
+
+            if (_config.IsActive && _config.PausedUntilUtc.HasValue)
+            {
+                TimeSpan remaining = _config.PausedUntilUtc.Value - DateTime.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                {
+                    int mins = (int)remaining.TotalMinutes;
+                    int secs = remaining.Seconds;
+                    string localEndTime = _config.PausedUntilUtc.Value.ToLocalTime().ToString("HH:mm");
+                    PauseStatusText.Text = $"Paused. Auto-rearms in {mins}m {secs:D2}s (at {localEndTime}).";
+                    PauseStatusPanel.Visibility = Visibility.Visible;
+
+                    if (!_pauseTimer.IsEnabled)
+                        _pauseTimer.Start();
+                    return;
+                }
+
+                _config.PausedUntilUtc = null;
+            }
+
+            PauseStatusPanel.Visibility = Visibility.Collapsed;
+            if (_pauseTimer.IsEnabled)
+                _pauseTimer.Stop();
         }
 
         // --- DPAPI Helper Methods ---

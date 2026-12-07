@@ -39,5 +39,6 @@ namespace SecureAppLocker.Core
         public string EncryptedRecoveryCode { get; set; } = string.Empty;
         public bool IsActive { get; set; } = true;
         public bool EnableLogging { get; set; } = true;
+        public DateTime? PausedUntilUtc { get; set; } = null;
     }
 }
