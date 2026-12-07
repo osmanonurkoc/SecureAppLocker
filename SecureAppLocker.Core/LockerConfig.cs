@@ -25,6 +25,16 @@ namespace SecureAppLocker.Core
         public string CommandSnippet { get; set; } = string.Empty;
     }
 
+    public class UsbKeyRule
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string Label { get; set; } = string.Empty;
+        public string HardwareId { get; set; } = string.Empty;
+        public string VolumeGuid { get; set; } = string.Empty;
+        public string KeyHash { get; set; } = string.Empty;
+        public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
     public class LockerConfig
     {
         public List<AppLockRule> ProtectedApps { get; set; } = new List<AppLockRule>();
@@ -40,5 +50,6 @@ namespace SecureAppLocker.Core
         public bool IsActive { get; set; } = true;
         public bool EnableLogging { get; set; } = true;
         public DateTime? PausedUntilUtc { get; set; } = null;
+        public List<UsbKeyRule> UsbKeys { get; set; } = new List<UsbKeyRule>();
     }
 }

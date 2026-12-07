@@ -27,6 +27,7 @@ namespace SecureAppLocker.Manager
         public ObservableCollection<AuditLogEntry> AuditLogs { get; set; } = new ObservableCollection<AuditLogEntry>();
         public ObservableCollection<string> TrustedParentsList { get; set; } = new ObservableCollection<string>();
         public ObservableCollection<TrustedCommandRule> TrustedCommandsList { get; set; } = new ObservableCollection<TrustedCommandRule>();
+        public ObservableCollection<UsbKeyRule> UsbKeysList { get; set; } = new ObservableCollection<UsbKeyRule>();
 
         private readonly AppLockRule[] _systemTools = new AppLockRule[]
         {
@@ -294,6 +295,14 @@ namespace SecureAppLocker.Manager
 
             TrustedCommandsList.Clear();
             foreach (var c in _config.TrustedCommands) TrustedCommandsList.Add(c);
+
+            UsbKeysList.Clear();
+            foreach (var k in _config.UsbKeys) UsbKeysList.Add(k);
+            if (UsbKeysListView != null)
+            {
+                UsbKeysListView.Visibility = UsbKeysList.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+            RefreshUsbStatusAsync();
 
             if (HardeningSwitch != null)
             {
@@ -690,7 +699,10 @@ namespace SecureAppLocker.Manager
                 switch (clickedToggle.Tag?.ToString())
                 {
                     case "Apps": AppsPage.Visibility = Visibility.Visible; break;
-                    case "Security": SecurityPage.Visibility = Visibility.Visible; break;
+                    case "Security":
+                        SecurityPage.Visibility = Visibility.Visible;
+                        RefreshUsbStatusAsync();
+                        break;
                     case "Password": PasswordPage.Visibility = Visibility.Visible; break;
                     case "Audit": 
                         LoadAuditLogs();
@@ -1140,6 +1152,165 @@ namespace SecureAppLocker.Manager
                  !string.IsNullOrWhiteSpace(x.OriginalFileName) &&
                  x.OriginalFileName.Equals(candidate.OriginalFileName, StringComparison.OrdinalIgnoreCase)));
 
+        private async void RefreshUsbStatusAsync()
+        {
+            if (UsbStatusText == null)
+                return;
+
+            var keysSnapshot = _config.UsbKeys.ToList();
+            if (keysSnapshot.Count == 0)
+            {
+                UsbStatusText.Text = "No USB keys registered.";
+                UsbStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+                return;
+            }
+
+            var match = await Task.Run(() =>
+            {
+                if (UsbKeyHelper.TryFindAuthorizedUsb(keysSnapshot, out var rule, out string keyPath) && rule != null)
+                    return (rule, keyPath);
+                return ((UsbKeyRule?)null, string.Empty);
+            });
+
+            if (match.Item1 != null)
+            {
+                string root = System.IO.Path.GetPathRoot(match.Item2) ?? string.Empty;
+                UsbStatusText.Text = $"Connected and active: {match.Item1.Label} ({root.TrimEnd('\\')})";
+                UsbStatusText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+            }
+            else
+            {
+                UsbStatusText.Text = "Registered USB key not connected.";
+                UsbStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+            }
+        }
+
+        private void RefreshUsbStatus_Click(object sender, RoutedEventArgs e)
+        {
+            RefreshUsbStatusAsync();
+        }
+
+        private async void RegisterUsbKey_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+
+            List<UsbDriveInfo> drives;
+            try
+            {
+                drives = await Task.Run(UsbKeyHelper.GetConnectedUsbDrives);
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to scan USB drives: {ex.Message}");
+                return;
+            }
+
+            if (drives.Count == 0)
+            {
+                ShowInfo("No USB storage drives detected. Plug in a USB drive and try again.");
+                return;
+            }
+
+            var driveCombo = new ComboBox
+            {
+                ItemsSource = drives,
+                DisplayMemberPath = "DisplayName",
+                SelectedIndex = 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+
+            var labelBox = new TextBox
+            {
+                Header = "Key Label",
+                Text = drives[0].DisplayName,
+                PlaceholderText = "e.g., Main USB Key"
+            };
+
+            var detailsText = new TextBlock
+            {
+                Text = $"Volume GUID: {drives[0].VolumeGuid}\nHardware ID: {drives[0].HardwareId}",
+                FontSize = 11,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                TextWrapping = TextWrapping.Wrap
+            };
+
+            driveCombo.SelectionChanged += (s, args) =>
+            {
+                if (driveCombo.SelectedItem is UsbDriveInfo selected)
+                {
+                    labelBox.Text = selected.DisplayName;
+                    detailsText.Text = $"Volume GUID: {selected.VolumeGuid}\nHardware ID: {selected.HardwareId}";
+                }
+            };
+
+            var stackPanel = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "A hidden 256-bit key file (.salkey) will be written to the selected USB drive and bound to its hardware ID and Volume GUID.",
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 12
+                    },
+                    driveCombo,
+                    labelBox,
+                    detailsText
+                }
+            };
+
+            var dialog = new ContentDialog
+            {
+                Title = "Register Hardware USB Key",
+                Content = stackPanel,
+                PrimaryButtonText = "Register",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = this.Content.XamlRoot
+            };
+
+            var result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary || driveCombo.SelectedItem is not UsbDriveInfo chosenDrive)
+                return;
+
+            try
+            {
+                var newRule = UsbKeyHelper.ProvisionUsbKey(chosenDrive, labelBox.Text);
+
+                _config.UsbKeys.RemoveAll(k => k.VolumeGuid.Equals(newRule.VolumeGuid, StringComparison.OrdinalIgnoreCase));
+                _config.UsbKeys.Add(newRule);
+
+                UsbKeysList.Clear();
+                foreach (var k in _config.UsbKeys) UsbKeysList.Add(k);
+                if (UsbKeysListView != null)
+                    UsbKeysListView.Visibility = Visibility.Visible;
+
+                await SaveConfigAndNotifyAsync($"USB key '{newRule.Label}' registered.");
+                RefreshUsbStatusAsync();
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to register USB key: {ex.Message}");
+            }
+        }
+
+        private async void RemoveUsbKey_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button btn && btn.Tag is UsbKeyRule keyRule)
+            {
+                _config.UsbKeys.RemoveAll(k => k.Id == keyRule.Id || k.VolumeGuid.Equals(keyRule.VolumeGuid, StringComparison.OrdinalIgnoreCase));
+                UsbKeysList.Remove(keyRule);
+
+                if (UsbKeysListView != null)
+                    UsbKeysListView.Visibility = UsbKeysList.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+                await Task.Run(() => UsbKeyHelper.TryRemoveKeyFileFromDrive(keyRule.VolumeGuid));
+                await SaveConfigAndNotifyAsync($"USB key '{keyRule.Label}' revoked.");
+                RefreshUsbStatusAsync();
+            }
+        }
+
         private void ExportConfig_Click(object sender, RoutedEventArgs e)
         {
             StatusInfoBar.IsOpen = false;
@@ -1585,6 +1756,7 @@ namespace SecureAppLocker.Manager
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
+                freshConfig.UsbKeys = _config.UsbKeys.ToList();
 
                 bool success = await ConfigManager.SaveConfigViaIPCAsync(freshConfig);
                 if (success)

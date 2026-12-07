@@ -162,6 +162,41 @@
 							<Button Content="Save Settings" Style="{ThemeResource AccentButtonStyle}" Click="SaveSettings_Click" Margin="0,8,0,0" HorizontalAlignment="Stretch" />
 						</StackPanel>
 						
+						<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="16" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+							<TextBlock Text="Hardware USB Key" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+							<TextBlock Text="Plug in a registered USB drive to bypass password prompts. Removing it immediately resets all unlock caches." TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+							<TextBlock x:Name="UsbStatusText" Text="No registered USB key connected." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+
+							<ListView x:Name="UsbKeysListView" ItemsSource="{x:Bind UsbKeysList}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MaxHeight="160" HorizontalAlignment="Stretch" Visibility="Collapsed">
+								<ListView.ItemTemplate>
+									<DataTemplate x:DataType="core:UsbKeyRule">
+										<Grid Padding="8,4">
+											<Grid.ColumnDefinitions>
+												<ColumnDefinition Width="*" />
+												<ColumnDefinition Width="Auto" />
+											</Grid.ColumnDefinitions>
+											<StackPanel VerticalAlignment="Center">
+												<TextBlock Text="{x:Bind Label}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
+												<TextBlock Text="{x:Bind VolumeGuid}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+											</StackPanel>
+											<Button Grid.Column="1" Background="Transparent" Click="RemoveUsbKey_Click" Tag="{x:Bind}" ToolTipService.ToolTip="Revoke USB Key" VerticalAlignment="Center" Padding="4">
+												<FontIcon FontSize="14" Glyph="&#xE74D;" />
+											</Button>
+										</Grid>
+									</DataTemplate>
+								</ListView.ItemTemplate>
+							</ListView>
+
+							<Grid ColumnSpacing="8">
+								<Grid.ColumnDefinitions>
+									<ColumnDefinition Width="*" />
+									<ColumnDefinition Width="Auto" />
+								</Grid.ColumnDefinitions>
+								<Button Grid.Column="0" Content="Register USB Drive..." Click="RegisterUsbKey_Click" HorizontalAlignment="Stretch" />
+								<Button Grid.Column="1" Content="Refresh" Click="RefreshUsbStatus_Click" />
+							</Grid>
+						</StackPanel>
+
 						<!-- Configuration Backup -->
 						<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="16" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 							<TextBlock Text="Configuration Backup" Style="{ThemeResource BodyStrongTextBlockStyle}" />

@@ -61,6 +61,11 @@ namespace SecureAppLocker.Service
 		private readonly ConcurrentDictionary<string, DateTime> _pendingTrustedRuns;
 		
 		private readonly object _promptLock = new object();
+		private readonly object _usbLock = new object();
+		private volatile bool _isUsbUnlocked = false;
+		private string _activeUsbKeyFile = string.Empty;
+		private string _activeUsbLabel = string.Empty;
+		private int _usbRecheckRequested = 1;
 
 		private LockerConfig _appConfig = new LockerConfig();
 
@@ -89,6 +94,7 @@ namespace SecureAppLocker.Service
 
 				var newConfig = ConfigManager.LoadConfig();
 				Interlocked.Exchange(ref _appConfig, newConfig);
+				Interlocked.Exchange(ref _usbRecheckRequested, 1);
 				_logger.LogInformation($"Config loaded. Mode: {_appConfig.UnlockMode}, Protected Apps: {_appConfig.ProtectedApps.Count}");
 			}
 			catch (Exception ex)
@@ -148,6 +154,7 @@ namespace SecureAppLocker.Service
 
 			// 0. Start WTS Session Lock Watcher
 			_ = Task.Run(() => StartSessionLockWatcherAsync(stoppingToken), stoppingToken);
+			_ = Task.Run(() => StartUsbKeyWatcherAsync(stoppingToken), stoppingToken);
 
 			// 1. Start the micro-polling process interception watcher concurrently
 			_ = Task.Run(() => StartProcessWatcherAsync(stoppingToken), stoppingToken);
@@ -213,6 +220,107 @@ namespace SecureAppLocker.Service
 				
 				wasLocked = isLocked;
 				await Task.Delay(1000, token); // Poll every 1 second
+			}
+		}
+
+		private async Task StartUsbKeyWatcherAsync(CancellationToken token)
+		{
+			_logger.LogInformation("USB Hardware Key Watcher started.");
+			string lastDriveSignature = string.Empty;
+
+			while (!token.IsCancellationRequested)
+			{
+				try
+				{
+					var currentConfig = _appConfig;
+
+					if (currentConfig.UsbKeys == null || currentConfig.UsbKeys.Count == 0)
+					{
+						if (_isUsbUnlocked)
+						{
+							RevokeUsbUnlock(currentConfig, "No USB keys remain registered.");
+						}
+						lastDriveSignature = string.Empty;
+						await Task.Delay(1000, token);
+						continue;
+					}
+
+					string driveSignature = string.Join("|", DriveInfo.GetDrives()
+						.Where(d => d.IsReady && (d.DriveType == DriveType.Removable || d.DriveType == DriveType.Fixed))
+						.Select(d => d.Name)
+						.OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+
+					bool recheck = Interlocked.Exchange(ref _usbRecheckRequested, 0) == 1;
+					bool drivesChanged = !string.Equals(driveSignature, lastDriveSignature, StringComparison.OrdinalIgnoreCase);
+					bool activeFileMissing = _isUsbUnlocked &&
+						(string.IsNullOrEmpty(_activeUsbKeyFile) || !File.Exists(_activeUsbKeyFile));
+
+					if (recheck || drivesChanged || activeFileMissing)
+					{
+						lastDriveSignature = driveSignature;
+
+						if (UsbKeyHelper.TryFindAuthorizedUsb(currentConfig.UsbKeys, out var matchedRule, out string keyFilePath) && matchedRule != null)
+						{
+							bool newlyAuthenticated = false;
+							lock (_usbLock)
+							{
+								if (!_isUsbUnlocked || !string.Equals(_activeUsbKeyFile, keyFilePath, StringComparison.OrdinalIgnoreCase))
+								{
+									_isUsbUnlocked = true;
+									_activeUsbKeyFile = keyFilePath;
+									_activeUsbLabel = matchedRule.Label;
+									newlyAuthenticated = true;
+								}
+							}
+
+							if (newlyAuthenticated)
+							{
+								_activePrompts.Clear();
+								_pendingApps.Clear();
+								_logger.LogInformation($"USB Hardware Key authenticated: {matchedRule.Label} ({matchedRule.VolumeGuid})");
+								if (currentConfig.EnableLogging)
+								{
+									LogManager.WriteLog("USB_UNLOCK", matchedRule.Label, $"Volume: {matchedRule.VolumeGuid}");
+								}
+							}
+						}
+						else if (_isUsbUnlocked)
+						{
+							RevokeUsbUnlock(currentConfig, "USB Hardware Key removed or invalid.");
+						}
+					}
+				}
+				catch (OperationCanceledException)
+				{
+					break;
+				}
+				catch (Exception ex)
+				{
+					_logger.LogDebug($"USB key watcher error: {ex.Message}");
+				}
+
+				await Task.Delay(1000, token);
+			}
+		}
+
+		private void RevokeUsbUnlock(LockerConfig config, string reason)
+		{
+			string prevLabel;
+			lock (_usbLock)
+			{
+				if (!_isUsbUnlocked) return;
+				prevLabel = _activeUsbLabel;
+				_isUsbUnlocked = false;
+				_activeUsbKeyFile = string.Empty;
+				_activeUsbLabel = string.Empty;
+			}
+
+			_authCache.Clear();
+			_approvedPids.Clear();
+			_logger.LogInformation($"{reason} All unlock caches cleared.");
+			if (config.EnableLogging)
+			{
+				LogManager.WriteLog("USB_LOCK", string.IsNullOrEmpty(prevLabel) ? "ALL" : prevLabel, reason);
 			}
 		}
 
@@ -524,7 +632,11 @@ namespace SecureAppLocker.Service
 					}
 				}
 
-				if (isGlobalUnlocked || isAppUnlocked || isActiveAppImmunity || isParentApproved)
+				bool isUsbUnlocked = _isUsbUnlocked &&
+									 !string.IsNullOrEmpty(_activeUsbKeyFile) &&
+									 File.Exists(_activeUsbKeyFile);
+
+				if (isUsbUnlocked || isGlobalUnlocked || isAppUnlocked || isActiveAppImmunity || isParentApproved)
 				{
 					_approvedPids.TryAdd(p.Id, appKey);
 					return;
@@ -962,6 +1074,7 @@ namespace SecureAppLocker.Service
 											{
 												ConfigManager.SaveConfigLocal(config);
 												Interlocked.Exchange(ref _appConfig, config);
+												Interlocked.Exchange(ref _usbRecheckRequested, 1);
 												_authCache.Clear();
 												_approvedPids.Clear();
 												_safePids.Clear();
