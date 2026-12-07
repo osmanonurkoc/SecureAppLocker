@@ -719,6 +719,9 @@ namespace SecureAppLocker.Manager
         [DllImport("comdlg32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         public static extern bool GetOpenFileName([In, Out] OpenFileName ofn);
 
+        [DllImport("comdlg32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        public static extern bool GetSaveFileName([In, Out] OpenFileName ofn);
+
         private void BrowseApp_Click(object sender, RoutedEventArgs e)
         {
             try
@@ -1057,6 +1060,329 @@ namespace SecureAppLocker.Manager
             await SaveConfigAndNotifyAsync("Security Settings saved successfully.");
         }
 
+        private static readonly System.Text.Json.JsonSerializerOptions BackupJsonOptions = new()
+        {
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+            WriteIndented = true,
+            PropertyNameCaseInsensitive = true
+        };
+
+        private string? ShowSaveJsonDialog(string defaultFileName)
+        {
+            var ofn = new OpenFileName
+            {
+                hwndOwner = WinRT.Interop.WindowNative.GetWindowHandle(this),
+                lpstrFilter = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+                lpstrDefExt = "json",
+                lpstrTitle = "Export Configuration Backup",
+                // OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+                Flags = 0x0008080A
+            };
+
+            char[] buffer = new char[2048];
+            defaultFileName.CopyTo(0, buffer, 0, Math.Min(defaultFileName.Length, buffer.Length - 1));
+            ofn.lpstrFile = new string(buffer);
+            ofn.nMaxFile = buffer.Length;
+
+            if (!GetSaveFileName(ofn))
+                return null;
+
+            int nullIndex = ofn.lpstrFile.IndexOf('\0');
+            return nullIndex >= 0 ? ofn.lpstrFile.Substring(0, nullIndex) : ofn.lpstrFile;
+        }
+
+        private string? ShowOpenJsonDialog()
+        {
+            var ofn = new OpenFileName
+            {
+                hwndOwner = WinRT.Interop.WindowNative.GetWindowHandle(this),
+                lpstrFilter = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+                lpstrFile = new string(new char[2048]),
+                lpstrTitle = "Import Configuration Backup",
+                // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+                Flags = 0x00081808
+            };
+            ofn.nMaxFile = ofn.lpstrFile.Length;
+
+            if (!GetOpenFileName(ofn))
+                return null;
+
+            int nullIndex = ofn.lpstrFile.IndexOf('\0');
+            return nullIndex >= 0 ? ofn.lpstrFile.Substring(0, nullIndex) : ofn.lpstrFile;
+        }
+
+        private bool IsSystemHardeningEnabled(LockerConfig config) =>
+            _systemTools.All(tool => config.ProtectedApps.Any(app => app.Name.Equals(tool.Name, StringComparison.OrdinalIgnoreCase)));
+
+        private bool IsSystemToolRule(AppLockRule rule) =>
+            _systemTools.Any(st =>
+                st.Name.Equals(rule.Name, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(rule.OriginalFileName) &&
+                 st.OriginalFileName.Equals(rule.OriginalFileName, StringComparison.OrdinalIgnoreCase)));
+
+        private static bool IsDuplicateRule(IEnumerable<AppLockRule> existingRules, AppLockRule candidate) =>
+            existingRules.Any(x =>
+                x.Name.Equals(candidate.Name, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(candidate.OriginalFileName) &&
+                 !string.IsNullOrWhiteSpace(x.OriginalFileName) &&
+                 x.OriginalFileName.Equals(candidate.OriginalFileName, StringComparison.OrdinalIgnoreCase)));
+
+        private void ExportConfig_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+
+            try
+            {
+                string defaultName = $"SecureAppLocker_Backup_{DateTime.Now:yyyy-MM-dd}.json";
+                string? filePath = ShowSaveJsonDialog(defaultName);
+                if (string.IsNullOrWhiteSpace(filePath))
+                    return;
+
+                var activeConfig = ConfigManager.LoadConfig();
+                bool isHardeningEnabled = IsSystemHardeningEnabled(activeConfig);
+
+                var exportedApps = new List<AppLockRule>();
+                foreach (var app in activeConfig.ProtectedApps)
+                {
+                    if (app == null || string.IsNullOrWhiteSpace(app.Name))
+                        continue;
+
+                    if (isHardeningEnabled && IsSystemToolRule(app))
+                        continue;
+
+                    if (!IsDuplicateRule(exportedApps, app))
+                        exportedApps.Add(app);
+                }
+
+                var backup = new ConfigBackup
+                {
+                    SchemaVersion = 1,
+                    ExportedAtUtc = DateTime.UtcNow,
+                    SystemHardeningEnabled = isHardeningEnabled,
+                    ProtectedApps = exportedApps,
+                    TrustedParents = activeConfig.TrustedParents
+                        .Where(p => !string.IsNullOrWhiteSpace(p))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
+                    TrustedCommands = activeConfig.TrustedCommands
+                        .Where(c => c != null && !string.IsNullOrWhiteSpace(c.CommandSnippet))
+                        .ToList(),
+                    UnlockMode = activeConfig.UnlockMode,
+                    TimeoutMinutes = activeConfig.TimeoutMinutes,
+                    PollingIntervalMs = activeConfig.PollingIntervalMs,
+                    EnableLogging = activeConfig.EnableLogging
+                };
+
+                string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
+                System.IO.File.WriteAllText(filePath, json, System.Text.Encoding.UTF8);
+
+                ShowSuccess($"Configuration exported to {System.IO.Path.GetFileName(filePath)}.");
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to export configuration: {ex.Message}");
+            }
+        }
+
+        private async void ImportConfig_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+
+            try
+            {
+                string? filePath = ShowOpenJsonDialog();
+                if (string.IsNullOrWhiteSpace(filePath))
+                    return;
+
+                string json = System.IO.File.ReadAllText(filePath, System.Text.Encoding.UTF8);
+                if (!TryValidateBackupJson(json))
+                {
+                    ShowError("The selected file is not a valid SecureAppLocker backup.");
+                    return;
+                }
+
+                var backup = System.Text.Json.JsonSerializer.Deserialize<ConfigBackup>(json, BackupJsonOptions);
+                if (backup == null)
+                {
+                    ShowError("Failed to parse the selected backup file.");
+                    return;
+                }
+
+                var importedApps = new List<AppLockRule>();
+                foreach (var app in backup.ProtectedApps ?? Enumerable.Empty<AppLockRule>())
+                {
+                    if (app == null || string.IsNullOrWhiteSpace(app.Name))
+                        continue;
+
+                    string name = app.Name.Trim();
+                    if (name.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var clean = new AppLockRule
+                    {
+                        Name = name,
+                        IsEnabled = app.IsEnabled,
+                        OriginalFileName = (app.OriginalFileName ?? string.Empty).Trim(),
+                        ProductName = (app.ProductName ?? string.Empty).Trim()
+                    };
+
+                    if (backup.SystemHardeningEnabled && IsSystemToolRule(clean))
+                        continue;
+
+                    if (!IsDuplicateRule(importedApps, clean))
+                        importedApps.Add(clean);
+                }
+
+                var importedParents = (backup.TrustedParents ?? new List<string>())
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Select(p => p.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var importedCommands = (backup.TrustedCommands ?? new List<TrustedCommandRule>())
+                    .Where(c => c != null && !string.IsNullOrWhiteSpace(c.CommandSnippet))
+                    .Select(c => new TrustedCommandRule
+                    {
+                        ParentProcess = (c.ParentProcess ?? string.Empty).Trim(),
+                        CommandSnippet = c.CommandSnippet.Trim()
+                    })
+                    .GroupBy(c => $"{c.ParentProcess.ToLowerInvariant()}\0{c.CommandSnippet.ToLowerInvariant()}")
+                    .Select(g => g.First())
+                    .ToList();
+
+                string unlockMode = string.Equals(backup.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase)
+                    ? "Global"
+                    : "AppSpecific";
+                int timeoutMinutes = Math.Clamp(backup.TimeoutMinutes, 0, 1440);
+                int pollingIntervalMs = Math.Clamp(backup.PollingIntervalMs, 50, 2000);
+
+                var summaryText = new TextBlock
+                {
+                    Text =
+                        $"Protected Apps: {importedApps.Count}\n" +
+                        $"System Hardening: {(backup.SystemHardeningEnabled ? "Enabled" : "Disabled")}\n" +
+                        $"Trusted Parents: {importedParents.Count}\n" +
+                        $"Trusted Commands: {importedCommands.Count}\n" +
+                        $"Unlock Mode: {unlockMode} ({timeoutMinutes} min, {pollingIntervalMs} ms)\n\n" +
+                        "Merge adds missing rules while keeping your current settings. Replace All overwrites your current rules and settings. Your master password and recovery key are never modified.",
+                    TextWrapping = TextWrapping.Wrap
+                };
+
+                var dialog = new ContentDialog
+                {
+                    Title = "Import Configuration Backup",
+                    Content = summaryText,
+                    PrimaryButtonText = "Merge",
+                    SecondaryButtonText = "Replace All",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = this.Content.XamlRoot
+                };
+
+                var result = await dialog.ShowAsync();
+                if (result != ContentDialogResult.Primary && result != ContentDialogResult.Secondary)
+                    return;
+
+                var freshConfig = ConfigManager.LoadConfig();
+                bool finalHardening = result == ContentDialogResult.Secondary
+                    ? backup.SystemHardeningEnabled
+                    : (IsSystemHardeningEnabled(freshConfig) || backup.SystemHardeningEnabled);
+
+                var finalApps = new List<AppLockRule>();
+                void AddRule(AppLockRule? rule)
+                {
+                    if (rule == null || string.IsNullOrWhiteSpace(rule.Name))
+                        return;
+                    if (finalHardening && IsSystemToolRule(rule))
+                        return;
+                    if (!IsDuplicateRule(finalApps, rule))
+                        finalApps.Add(rule);
+                }
+
+                if (result == ContentDialogResult.Primary)
+                {
+                    foreach (var existing in freshConfig.ProtectedApps)
+                        AddRule(existing);
+                }
+
+                foreach (var app in importedApps)
+                    AddRule(app);
+
+                if (finalHardening)
+                {
+                    foreach (var tool in _systemTools)
+                    {
+                        finalApps.Add(new AppLockRule
+                        {
+                            Name = tool.Name,
+                            OriginalFileName = tool.OriginalFileName,
+                            IsEnabled = true
+                        });
+                    }
+                }
+
+                freshConfig.ProtectedApps = finalApps;
+
+                if (result == ContentDialogResult.Secondary)
+                {
+                    freshConfig.TrustedParents = importedParents;
+                    freshConfig.TrustedCommands = importedCommands;
+                    freshConfig.UnlockMode = unlockMode;
+                    freshConfig.TimeoutMinutes = timeoutMinutes;
+                    freshConfig.PollingIntervalMs = pollingIntervalMs;
+                    freshConfig.EnableLogging = backup.EnableLogging;
+                }
+                else
+                {
+                    foreach (var parent in importedParents)
+                    {
+                        if (!freshConfig.TrustedParents.Contains(parent, StringComparer.OrdinalIgnoreCase))
+                            freshConfig.TrustedParents.Add(parent);
+                    }
+
+                    foreach (var cmd in importedCommands)
+                    {
+                        bool exists = freshConfig.TrustedCommands.Any(x =>
+                            x.ParentProcess.Equals(cmd.ParentProcess, StringComparison.OrdinalIgnoreCase) &&
+                            x.CommandSnippet.Equals(cmd.CommandSnippet, StringComparison.OrdinalIgnoreCase));
+                        if (!exists)
+                            freshConfig.TrustedCommands.Add(cmd);
+                    }
+                }
+
+                bool success = await ConfigManager.SaveConfigViaIPCAsync(freshConfig);
+                if (!success)
+                {
+                    ShowError("Failed to save imported configuration via IPC.");
+                    return;
+                }
+
+                LoadConfiguration();
+                ShowSuccess(result == ContentDialogResult.Secondary
+                    ? "Configuration restored from backup."
+                    : "Backup rules merged into current configuration.");
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to import configuration: {ex.Message}");
+            }
+        }
+
+        private static bool TryValidateBackupJson(string json)
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                       doc.RootElement.TryGetProperty("SchemaVersion", out var version) &&
+                       version.ValueKind == System.Text.Json.JsonValueKind.Number;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private async void UpdatePassword_Click(object sender, RoutedEventArgs e)
         {
             StatusInfoBar.IsOpen = false;
@@ -1355,5 +1681,19 @@ namespace SecureAppLocker.Manager
         }
 
         public static StartMenuPickerItem CreateHeader(string headerText) => new(headerText);
+    }
+
+    public sealed class ConfigBackup
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public DateTime ExportedAtUtc { get; set; } = DateTime.UtcNow;
+        public bool SystemHardeningEnabled { get; set; }
+        public List<AppLockRule> ProtectedApps { get; set; } = new();
+        public List<string> TrustedParents { get; set; } = new();
+        public List<TrustedCommandRule> TrustedCommands { get; set; } = new();
+        public string UnlockMode { get; set; } = "AppSpecific";
+        public int TimeoutMinutes { get; set; } = 5;
+        public int PollingIntervalMs { get; set; } = 300;
+        public bool EnableLogging { get; set; } = true;
     }
 }

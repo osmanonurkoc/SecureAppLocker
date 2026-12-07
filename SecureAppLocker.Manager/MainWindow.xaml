@@ -139,6 +139,20 @@
 							
 							<Button Content="Save Settings" Style="{ThemeResource AccentButtonStyle}" Click="SaveSettings_Click" Margin="0,8,0,0" HorizontalAlignment="Stretch" />
 						</StackPanel>
+						
+						<!-- Configuration Backup -->
+						<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="16" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+							<TextBlock Text="Configuration Backup" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+							<TextBlock Text="Export or import protected apps, trusted exceptions, and general settings as JSON. Passwords and recovery keys are not included." TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+							<Grid ColumnSpacing="8">
+								<Grid.ColumnDefinitions>
+									<ColumnDefinition Width="*" />
+									<ColumnDefinition Width="*" />
+								</Grid.ColumnDefinitions>
+								<Button Grid.Column="0" Content="Export JSON..." Click="ExportConfig_Click" HorizontalAlignment="Stretch" />
+								<Button Grid.Column="1" Content="Import JSON..." Click="ImportConfig_Click" HorizontalAlignment="Stretch" />
+							</Grid>
+						</StackPanel>
 					</StackPanel>
 
 					<!-- Password Page -->
