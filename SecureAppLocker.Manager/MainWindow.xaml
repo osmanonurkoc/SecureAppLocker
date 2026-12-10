@@ -335,6 +335,9 @@
 									</StackPanel>
 									<ToggleSwitch x:Name="EnableLoggingSwitch" Grid.Column="1" OnContent="Enabled" OffContent="Disabled" IsOn="True" Toggled="EnableLoggingSwitch_Toggled" MinWidth="0" VerticalAlignment="Center" />
 								</Grid>
+								<StackPanel Orientation="Horizontal" Spacing="8">
+									<Button Content="Open Audit Log" Click="OpenAuditLog_Click" MinWidth="140" />
+								</StackPanel>
 							</StackPanel>
 						</StackPanel>
 

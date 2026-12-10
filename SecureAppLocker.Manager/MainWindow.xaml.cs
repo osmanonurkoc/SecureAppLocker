@@ -1275,6 +1275,45 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        private void OpenAuditLog_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+
+            try
+            {
+                string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                string logPath = System.IO.Path.Combine(programData, "SecureAppLocker", "audit.log");
+
+                if (!System.IO.File.Exists(logPath))
+                {
+                    ShowInfo("Log file has not been created yet.");
+                    return;
+                }
+
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = logPath,
+                        UseShellExecute = true
+                    });
+                }
+                catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1155)
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "notepad.exe",
+                        Arguments = $"\"{logPath}\"",
+                        UseShellExecute = true
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Failed to open log file: {ex.Message}");
+            }
+        }
+
         private async void AutoUnlockSwitch_Toggled(object sender, RoutedEventArgs e)
         {
             if (_config == null || AutoUnlockSwitch == null) return;
