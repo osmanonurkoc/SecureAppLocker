@@ -236,6 +236,20 @@
 
 								<Button Content="Save Settings" Style="{ThemeResource AccentButtonStyle}" Click="SaveSettings_Click" HorizontalAlignment="Right" MinWidth="160" />
 							</StackPanel>
+
+							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<Grid>
+									<Grid.ColumnDefinitions>
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="Auto" />
+									</Grid.ColumnDefinitions>
+									<StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+										<TextBlock Text="Auto-Unlock on Password Match" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+										<TextBlock Text="Unlock automatically as soon as the entered password matches, without pressing Enter." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+									</StackPanel>
+									<ToggleSwitch x:Name="AutoUnlockSwitch" Grid.Column="1" OnContent="Enabled" OffContent="Disabled" IsOn="False" Toggled="AutoUnlockSwitch_Toggled" MinWidth="0" VerticalAlignment="Center" />
+								</Grid>
+							</StackPanel>
 						</StackPanel>
 
 						<!-- USB Keys Page -->

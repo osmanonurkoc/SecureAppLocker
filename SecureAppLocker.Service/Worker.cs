@@ -849,19 +849,38 @@ namespace SecureAppLocker.Service
 								var request = await reader.ReadLineAsync();
 								if (string.IsNullOrEmpty(request)) return;
 
+								if (request == "GET_UI_SETTINGS")
+								{
+									if (pipeServer.IsConnected)
+									{
+										await writer.WriteLineAsync($"AUTO_UNLOCK={(_appConfig.AutoUnlockOnMatch ? "1" : "0")}");
+									}
+									return;
+								}
+
 								int separatorIndex = request.IndexOf('|');
 								if (separatorIndex > 0)
 								{
 									string command = request.Substring(0, separatorIndex);
 
-									if (command == "UNLOCK")
+									if (command == "UNLOCK" || command == "UNLOCK_SILENT")
 									{
+										bool isSilent = command == "UNLOCK_SILENT";
 										var parts = request.Split('|', 3);
 										if (parts.Length >= 3)
 										{
 											string appKey = parts[1].Trim().ToLowerInvariant();
 											string password = parts[2];
 											var currentConfig = _appConfig;
+
+											if (isSilent && !currentConfig.AutoUnlockOnMatch)
+											{
+												if (pipeServer.IsConnected)
+												{
+													await writer.WriteLineAsync("NO_MATCH");
+												}
+												return;
+											}
 
 											bool isValid = false;
 											try
@@ -938,21 +957,31 @@ namespace SecureAppLocker.Service
 											{
 												if (pipeServer.IsConnected)
 												{
-													await writer.WriteLineAsync("INVALID");
+													await writer.WriteLineAsync(isSilent ? "NO_MATCH" : "INVALID");
 												}
-												_logger.LogWarning($"Invalid password attempt for {appKey}.");
-												if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", appKey, "Wrong master password entered.");
+												if (!isSilent)
+												{
+													_logger.LogWarning($"Invalid password attempt for {appKey}.");
+													if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", appKey, "Wrong master password entered.");
+												}
 											}
 										}
 									}
-									else if (command == "TRUSTED_RUN")
+									else if (command == "TRUSTED_RUN" || command == "TRUSTED_RUN_SILENT")
 									{
+										bool isSilent = command == "TRUSTED_RUN_SILENT";
 										var parts = request.Split('|', 3);
 										if (parts.Length >= 3)
 										{
 											string targetPath = parts[1].Trim();
 											string password = parts[2];
 											var currentConfig = _appConfig;
+
+											if (isSilent && !currentConfig.AutoUnlockOnMatch)
+											{
+												if (pipeServer.IsConnected) await writer.WriteLineAsync("NO_MATCH");
+												return;
+											}
 
 											bool isValid = false;
 											try
@@ -971,7 +1000,7 @@ namespace SecureAppLocker.Service
 											}
 											else
 											{
-												if (pipeServer.IsConnected) await writer.WriteLineAsync("INVALID");
+												if (pipeServer.IsConnected) await writer.WriteLineAsync(isSilent ? "NO_MATCH" : "INVALID");
 											}
 										}
 									}

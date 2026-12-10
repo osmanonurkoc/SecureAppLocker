@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -18,6 +19,11 @@ namespace SecureAppLocker.UI
 		
 		private bool _isTrustedRun = false;
 		private bool _isElevated = false;
+		private bool _autoUnlockOnMatch = false;
+		private bool _isVerifying = false;
+		private bool _isPromptActive = false;
+		private CancellationTokenSource? _autoUnlockCts;
+		private int _promptSessionId = 0;
 
 		private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 		private const uint SWP_NOSIZE = 0x0001;
@@ -103,6 +109,12 @@ namespace SecureAppLocker.UI
 
 		public void UpdatePrompt(string appKey, string displayName, string targetPath)
 		{
+			CancelAutoUnlockCheck();
+			int sessionId = ++_promptSessionId;
+			_isVerifying = false;
+			_isPromptActive = false;
+			_autoUnlockOnMatch = false;
+
 			_appKey = appKey;
 			_targetPath = targetPath;
 			
@@ -115,11 +127,15 @@ namespace SecureAppLocker.UI
 				AppPathText.Text = displayName;
 			}
 			
+			PasswordInput.IsEnabled = true;
+			RunAsAdminCheckBox.IsEnabled = true;
 			PasswordInput.Password = string.Empty;
 			PasswordInput.Header = string.Empty;
 			RunAsAdminCheckBox.IsChecked = _isElevated;
+			_isPromptActive = true;
 
 			ExtractAndDisplayIcon(targetPath);
+			_ = RefreshUiSettingsAsync(sessionId);
 		}
 
 		private async void ExtractAndDisplayIcon(string targetPath)
@@ -262,6 +278,10 @@ namespace SecureAppLocker.UI
 
 		private void ExitOrHide()
 		{
+			CancelAutoUnlockCheck();
+			_isPromptActive = false;
+			_isVerifying = false;
+			PasswordInput.Password = string.Empty;
 			this.AppWindow.Hide();
 			
 			if (!IsPersistentInstance)
@@ -290,83 +310,191 @@ namespace SecureAppLocker.UI
 			}
 		}
 
+		private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
+		{
+			if (!_autoUnlockOnMatch || !_isPromptActive || _isVerifying)
+				return;
+
+			ScheduleAutoUnlockCheck();
+		}
+
 		private void CancelButton_Click(object sender, RoutedEventArgs e)
 		{
 			SendIpcCommand($"CANCEL|{_appKey}");
 			ExitOrHide();
 		}
 
+		private async Task RefreshUiSettingsAsync(int sessionId)
+		{
+			string? response = await SendVerificationRequestAsync("GET_UI_SETTINGS");
+			if (sessionId != _promptSessionId || !_isPromptActive)
+				return;
+
+			_autoUnlockOnMatch = string.Equals(response, "AUTO_UNLOCK=1", StringComparison.OrdinalIgnoreCase);
+
+			if (_autoUnlockOnMatch && !_isVerifying && !string.IsNullOrEmpty(PasswordInput.Password))
+			{
+				ScheduleAutoUnlockCheck();
+			}
+		}
+
+		private void ScheduleAutoUnlockCheck()
+		{
+			CancelAutoUnlockCheck();
+
+			string currentPassword = PasswordInput.Password;
+			if (string.IsNullOrEmpty(currentPassword))
+				return;
+
+			var cts = new CancellationTokenSource();
+			_autoUnlockCts = cts;
+			int sessionId = _promptSessionId;
+
+			_ = RunAutoUnlockCheckAsync(currentPassword, sessionId, cts.Token);
+		}
+
+		private void CancelAutoUnlockCheck()
+		{
+			if (_autoUnlockCts != null)
+			{
+				try { _autoUnlockCts.Cancel(); } catch { }
+				_autoUnlockCts.Dispose();
+				_autoUnlockCts = null;
+			}
+		}
+
+		private async Task RunAutoUnlockCheckAsync(string candidatePassword, int sessionId, CancellationToken token)
+		{
+			try
+			{
+				await Task.Delay(120, token);
+			}
+			catch (TaskCanceledException)
+			{
+				return;
+			}
+
+			if (token.IsCancellationRequested || sessionId != _promptSessionId || !_isPromptActive || _isVerifying)
+				return;
+
+			if (!string.Equals(PasswordInput.Password, candidatePassword, StringComparison.Ordinal))
+				return;
+
+			string command = _isTrustedRun
+				? $"TRUSTED_RUN_SILENT|{_targetPath}|{candidatePassword}"
+				: $"UNLOCK_SILENT|{_appKey}|{candidatePassword}";
+
+			string? response = await SendVerificationRequestAsync(command, token);
+
+			if (token.IsCancellationRequested || sessionId != _promptSessionId || !_isPromptActive || _isVerifying)
+				return;
+
+			if (response == "SUCCESS")
+			{
+				_isVerifying = true;
+				CompleteUnlock();
+			}
+		}
+
+		private static async Task<string?> SendVerificationRequestAsync(string request, CancellationToken cancellationToken = default)
+		{
+			string? response = null;
+			try
+			{
+				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
+				await client.ConnectAsync(2000, cancellationToken);
+
+				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
+				using var reader = new StreamReader(client, leaveOpen: true);
+
+				await writer.WriteLineAsync(request);
+				response = await reader.ReadLineAsync(cancellationToken);
+			}
+			catch
+			{
+			}
+
+			return response;
+		}
+
+		private void CompleteUnlock()
+		{
+			CancelAutoUnlockCheck();
+			_isPromptActive = false;
+			_isVerifying = false;
+
+			bool runAsAdmin = RunAsAdminCheckBox.IsChecked == true;
+			var (launchTarget, workingDir) = ResolveLaunchTarget();
+
+			PasswordInput.Password = string.Empty;
+			this.AppWindow.Hide();
+
+			if (!string.IsNullOrEmpty(launchTarget))
+			{
+				try
+				{
+					var psi = new System.Diagnostics.ProcessStartInfo
+					{
+						FileName = launchTarget,
+						UseShellExecute = true,
+						WorkingDirectory = workingDir
+					};
+
+					if (runAsAdmin)
+					{
+						psi.Verb = "runas";
+					}
+
+					System.Diagnostics.Process.Start(psi);
+				}
+				catch { }
+			}
+
+			if (!IsPersistentInstance)
+			{
+				Environment.Exit(0);
+			}
+		}
+
 		private async Task VerifyPasswordAsync()
 		{
+			if (_isVerifying || !_isPromptActive) return;
+
 			string enteredPassword = PasswordInput.Password;
 			if (string.IsNullOrEmpty(enteredPassword)) return;
 
+			CancelAutoUnlockCheck();
+			int sessionId = _promptSessionId;
+			_isVerifying = true;
 			PasswordInput.IsEnabled = false;
 			RunAsAdminCheckBox.IsEnabled = false;
 			PasswordInput.Header = "Verifying...";
-			
-			string? response = null;
 
-			try
+			string command = _isTrustedRun
+				? $"TRUSTED_RUN|{_targetPath}|{enteredPassword}"
+				: $"UNLOCK|{_appKey}|{enteredPassword}";
+
+			string? response = await SendVerificationRequestAsync(command);
+
+			if (sessionId != _promptSessionId || !_isPromptActive)
 			{
-				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut);
-				await client.ConnectAsync(2000);
-
-				using var writer = new StreamWriter(client) { AutoFlush = true };
-				using var reader = new StreamReader(client);
-
-				if (_isTrustedRun)
-				{
-					await writer.WriteLineAsync($"TRUSTED_RUN|{_targetPath}|{enteredPassword}");
-				}
-				else
-				{
-					await writer.WriteLineAsync($"UNLOCK|{_appKey}|{enteredPassword}");
-				}
-				
-				response = await reader.ReadLineAsync();
-			}
-			catch (Exception)
-			{
-				// Network transport failed or pipe broke during dispose.
-				// We ignore it here because we will evaluate the 'response' variable below.
+				PasswordInput.IsEnabled = true;
+				RunAsAdminCheckBox.IsEnabled = true;
+				return;
 			}
 
-			// Handle the UI logic safely OUTSIDE the try-catch block
 			PasswordInput.IsEnabled = true;
 			RunAsAdminCheckBox.IsEnabled = true;
 
 			if (response == "SUCCESS")
 			{
-				bool runAsAdmin = RunAsAdminCheckBox.IsChecked == true;
-				var (launchTarget, workingDir) = ResolveLaunchTarget();
-				if (!string.IsNullOrEmpty(launchTarget))
-				{
-					try
-					{
-						var psi = new System.Diagnostics.ProcessStartInfo
-						{
-							FileName = launchTarget,
-							UseShellExecute = true,
-							WorkingDirectory = workingDir
-						};
-
-						if (runAsAdmin)
-						{
-							psi.Verb = "runas";
-						}
-
-						System.Diagnostics.Process.Start(psi);
-					}
-					catch { }
-				}
-				
-				ExitOrHide();
+				CompleteUnlock();
 			}
 			else if (response == "INVALID" || response == "FAIL")
 			{
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Incorrect password.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
+				_isVerifying = false;
 				FocusPasswordInput();
 			}
 			else
@@ -374,6 +502,7 @@ namespace SecureAppLocker.UI
 				// Covers TimeoutException, IOException, or completely null responses
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Error contacting Service.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
+				_isVerifying = false;
 				FocusPasswordInput();
 			}
 		}

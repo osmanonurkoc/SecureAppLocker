@@ -53,7 +53,7 @@ namespace SecureAppLocker.Manager
             new AppLockRule { Name = "taskmgr.exe", OriginalFileName = "Taskmgr.exe", IsEnabled = true }
         };
 
-        private const string PasswordRegex = @"^[A-Za-z0-9!@#$%^&*()_+\-=\[\]{}|;:,.<>?/_""]+$";
+        private const string PasswordRegex = @"^[\x21-\x7E]+$";
 
         public MainWindow()
         {
@@ -208,6 +208,7 @@ namespace SecureAppLocker.Manager
                     tempConfig.UnlockMode = _config.UnlockMode;
                     tempConfig.IsActive = _config.IsActive;
                     tempConfig.EnableLogging = _config.EnableLogging;
+                    tempConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
                     tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -290,6 +291,12 @@ namespace SecureAppLocker.Manager
                 EnableLoggingSwitch.Toggled -= EnableLoggingSwitch_Toggled;
                 EnableLoggingSwitch.IsOn = _config.EnableLogging;
                 EnableLoggingSwitch.Toggled += EnableLoggingSwitch_Toggled;
+            }
+            if (AutoUnlockSwitch != null)
+            {
+                AutoUnlockSwitch.Toggled -= AutoUnlockSwitch_Toggled;
+                AutoUnlockSwitch.IsOn = _config.AutoUnlockOnMatch;
+                AutoUnlockSwitch.Toggled += AutoUnlockSwitch_Toggled;
             }
 
             if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
@@ -1268,6 +1275,19 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        private async void AutoUnlockSwitch_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_config == null || AutoUnlockSwitch == null) return;
+
+            if (_config.AutoUnlockOnMatch != AutoUnlockSwitch.IsOn)
+            {
+                _config.AutoUnlockOnMatch = AutoUnlockSwitch.IsOn;
+                await SaveConfigAndNotifyAsync(_config.AutoUnlockOnMatch
+                    ? "Auto-unlock on password match enabled."
+                    : "Auto-unlock on password match disabled.");
+            }
+        }
+
         private static readonly System.Text.Json.JsonSerializerOptions BackupJsonOptions = new()
         {
             TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
@@ -1537,7 +1557,8 @@ namespace SecureAppLocker.Manager
                     UnlockMode = activeConfig.UnlockMode,
                     TimeoutMinutes = activeConfig.TimeoutMinutes,
                     PollingIntervalMs = activeConfig.PollingIntervalMs,
-                    EnableLogging = activeConfig.EnableLogging
+                    EnableLogging = activeConfig.EnableLogging,
+                    AutoUnlockOnMatch = activeConfig.AutoUnlockOnMatch
                 };
 
                 string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
@@ -1698,6 +1719,7 @@ namespace SecureAppLocker.Manager
                     freshConfig.TimeoutMinutes = timeoutMinutes;
                     freshConfig.PollingIntervalMs = pollingIntervalMs;
                     freshConfig.EnableLogging = backup.EnableLogging;
+                    freshConfig.AutoUnlockOnMatch = backup.AutoUnlockOnMatch;
                 }
                 else
                 {
@@ -1789,6 +1811,7 @@ namespace SecureAppLocker.Manager
             tempConfig.UnlockMode = _config.UnlockMode;
             tempConfig.IsActive = _config.IsActive;
             tempConfig.EnableLogging = _config.EnableLogging;
+            tempConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
             tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -1936,6 +1959,7 @@ namespace SecureAppLocker.Manager
                 }
                 freshConfig.PausedUntilUtc = _config.PausedUntilUtc;
                 freshConfig.EnableLogging = _config.EnableLogging;
+                freshConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -2135,5 +2159,6 @@ namespace SecureAppLocker.Manager
         public int TimeoutMinutes { get; set; } = 5;
         public int PollingIntervalMs { get; set; } = 300;
         public bool EnableLogging { get; set; } = true;
+        public bool AutoUnlockOnMatch { get; set; } = false;
     }
 }
