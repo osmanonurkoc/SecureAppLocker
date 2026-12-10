@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -17,6 +18,45 @@ namespace SecureAppLocker.UI
 		
 		private bool _isTrustedRun = false;
 		private bool _isElevated = false;
+
+		private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+		private const uint SWP_NOSIZE = 0x0001;
+		private const uint SWP_NOMOVE = 0x0002;
+		private const uint SWP_SHOWWINDOW = 0x0040;
+		private const int SW_SHOW = 5;
+		private const byte VK_MENU = 0x12;
+		private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+		private const uint KEYEVENTF_KEYUP = 0x0002;
+
+		[DllImport("user32.dll")]
+		private static extern IntPtr GetForegroundWindow();
+
+		[DllImport("user32.dll")]
+		private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+		[DllImport("kernel32.dll")]
+		private static extern uint GetCurrentThreadId();
+
+		[DllImport("user32.dll")]
+		private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+		[DllImport("user32.dll")]
+		private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+		[DllImport("user32.dll")]
+		private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+		[DllImport("user32.dll")]
+		private static extern bool BringWindowToTop(IntPtr hWnd);
+
+		[DllImport("user32.dll")]
+		private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+		[DllImport("user32.dll")]
+		private static extern IntPtr SetFocus(IntPtr hWnd);
+
+		[DllImport("user32.dll")]
+		private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
 		public bool IsPersistentInstance { get; set; } = false;
 
@@ -129,6 +169,11 @@ namespace SecureAppLocker.UI
 			int width = 460;
 			int height = 320;
 
+			if (appWindow.Presenter is OverlappedPresenter presenter)
+			{
+				presenter.IsAlwaysOnTop = true;
+			}
+
 			var displayArea = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(wndId, Microsoft.UI.Windowing.DisplayAreaFallback.Primary);
 			if (displayArea != null)
 			{
@@ -146,6 +191,72 @@ namespace SecureAppLocker.UI
 				var titleBar = appWindow.TitleBar;
 				titleBar.ExtendsContentIntoTitleBar = true;
 				titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+			}
+		}
+
+		public void ShowAndFocus()
+		{
+			this.AppWindow.Show(true);
+			ForceForegroundWindow();
+			this.Activate();
+			FocusPasswordInput();
+		}
+
+		private void ForceForegroundWindow()
+		{
+			IntPtr hWnd = WindowNative.GetWindowHandle(this);
+			if (hWnd == IntPtr.Zero) return;
+
+			ShowWindow(hWnd, SW_SHOW);
+			SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+
+			IntPtr fgHwnd = GetForegroundWindow();
+			uint currentThreadId = GetCurrentThreadId();
+			uint fgThreadId = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+
+			bool attached = false;
+			if (fgThreadId != 0 && fgThreadId != currentThreadId)
+			{
+				attached = AttachThreadInput(fgThreadId, currentThreadId, true);
+			}
+
+			try
+			{
+				BringWindowToTop(hWnd);
+				SetForegroundWindow(hWnd);
+
+				if (GetForegroundWindow() != hWnd)
+				{
+					keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+					keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+					BringWindowToTop(hWnd);
+					SetForegroundWindow(hWnd);
+				}
+
+				SetFocus(hWnd);
+			}
+			finally
+			{
+				if (attached)
+				{
+					AttachThreadInput(fgThreadId, currentThreadId, false);
+				}
+			}
+		}
+
+		private async void FocusPasswordInput()
+		{
+			DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+			{
+				PasswordInput.Focus(FocusState.Programmatic);
+			});
+
+			await Task.Delay(60);
+
+			if (this.AppWindow.IsVisible && PasswordInput.FocusState == FocusState.Unfocused)
+			{
+				this.Activate();
+				PasswordInput.Focus(FocusState.Programmatic);
 			}
 		}
 
@@ -256,12 +367,14 @@ namespace SecureAppLocker.UI
 			{
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Incorrect password.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
+				FocusPasswordInput();
 			}
 			else
 			{
 				// Covers TimeoutException, IOException, or completely null responses
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Error contacting Service.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
+				FocusPasswordInput();
 			}
 		}
 

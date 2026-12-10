@@ -45,7 +45,7 @@ namespace SecureAppLocker.UI
 			{
 				// Mark as a single-use manual run instance
 				_mainWindow.IsPersistentInstance = false;
-				_mainWindow.AppWindow.Show();
+				_mainWindow.ShowAndFocus();
 			}
 		}
 
@@ -111,8 +111,7 @@ namespace SecureAppLocker.UI
 								_mainWindow.UpdatePrompt(appKey, displayName, targetPath);
 								
 								// Bring the window to the foreground
-								_mainWindow.AppWindow.Show();
-								_mainWindow.Activate();
+								_mainWindow.ShowAndFocus();
 							});
 						}
 					}
