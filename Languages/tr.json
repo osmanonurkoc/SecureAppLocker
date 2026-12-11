@@ -34,6 +34,15 @@
     "Prompt.ErrorContactingService": "Servise bağlanırken hata oluştu.",
     "Prompt.CapsLockOn": "Caps Lock açık",
 
+    "Tray.StatusActive": "Koruma aktif",
+    "Tray.StatusDisabled": "Koruma devre dışı",
+    "Tray.StatusPaused": "Duraklatıldı ({0})",
+    "Tray.StatusGlobalUnlocked": "Kilit açık ({0})",
+    "Tray.StatusUsbActive": "USB Anahtar aktif",
+    "Tray.StatusUsbActiveNamed": "USB Anahtar: {0}",
+    "Tray.OpenManager": "Yöneticiyi Aç",
+    "Tray.LockNow": "Şimdi Kilitle",
+
     "Nav.Apps": "Uygulamalar",
     "Nav.Protection": "Koruma",
     "Nav.UsbKeys": "USB Anahtarları",

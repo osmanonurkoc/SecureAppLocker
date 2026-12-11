@@ -34,6 +34,15 @@
     "Prompt.ErrorContactingService": "Error contacting Service.",
     "Prompt.CapsLockOn": "Caps Lock is on",
 
+    "Tray.StatusActive": "Protection active",
+    "Tray.StatusDisabled": "Protection disabled",
+    "Tray.StatusPaused": "Paused ({0})",
+    "Tray.StatusGlobalUnlocked": "Unlocked ({0})",
+    "Tray.StatusUsbActive": "USB Key active",
+    "Tray.StatusUsbActiveNamed": "USB Key: {0}",
+    "Tray.OpenManager": "Open Manager",
+    "Tray.LockNow": "Lock Now",
+
     "Nav.Apps": "Apps",
     "Nav.Protection": "Protection",
     "Nav.UsbKeys": "USB Keys",

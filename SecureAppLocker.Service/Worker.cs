@@ -95,6 +95,7 @@ namespace SecureAppLocker.Service
 				var newConfig = ConfigManager.LoadConfig();
 				Interlocked.Exchange(ref _appConfig, newConfig);
 				Interlocked.Exchange(ref _usbRecheckRequested, 1);
+				NotifyTrayStatusChanged();
 				_logger.LogInformation($"Config loaded. Mode: {_appConfig.UnlockMode}, Protected Apps: {_appConfig.ProtectedApps.Count}");
 			}
 			catch (Exception ex)
@@ -216,6 +217,7 @@ namespace SecureAppLocker.Service
 					_logger.LogInformation("Windows Session Locked (WTS Polling). Invalidating all credential caches...");
 					_authCache.Clear();
 					_approvedPids.Clear();
+					NotifyTrayStatusChanged();
 				}
 				
 				wasLocked = isLocked;
@@ -277,6 +279,7 @@ namespace SecureAppLocker.Service
 							{
 								_activePrompts.Clear();
 								_pendingApps.Clear();
+								NotifyTrayStatusChanged();
 								_logger.LogInformation($"USB Hardware Key authenticated: {matchedRule.Label} ({matchedRule.VolumeGuid})");
 								if (currentConfig.EnableLogging)
 								{
@@ -317,6 +320,7 @@ namespace SecureAppLocker.Service
 
 			_authCache.Clear();
 			_approvedPids.Clear();
+			NotifyTrayStatusChanged();
 			_logger.LogInformation($"{reason} All unlock caches cleared.");
 			if (config.EnableLogging)
 			{
@@ -357,6 +361,8 @@ namespace SecureAppLocker.Service
 						_authCache.Clear();
 						_approvedPids.Clear();
 						_safePids.Clear();
+						NotifyTrayStatusChanged();
+						NotifyManagerPauseCleared();
 						_logger.LogInformation("Timed pause expired. Protection automatically resumed.");
 						if (currentConfig.EnableLogging)
 						{
@@ -860,6 +866,49 @@ namespace SecureAppLocker.Service
 									return;
 								}
 
+								if (request == "GET_TRAY_STATUS")
+								{
+									if (pipeServer.IsConnected)
+									{
+										await writer.WriteLineAsync(BuildTrayStatusPayload());
+									}
+									return;
+								}
+
+								if (request == "LOCK_NOW")
+								{
+									var currentConfig = _appConfig;
+									if (currentConfig.PausedUntilUtc.HasValue)
+									{
+										currentConfig.PausedUntilUtc = null;
+										try
+										{
+											ConfigManager.SaveConfigLocal(currentConfig);
+										}
+										catch (Exception ex)
+										{
+											_logger.LogDebug($"Failed to persist lock-now state: {ex.Message}");
+										}
+									}
+
+									_authCache.Clear();
+									_approvedPids.Clear();
+									_safePids.Clear();
+									NotifyTrayStatusChanged();
+									NotifyManagerPauseCleared();
+									_logger.LogInformation("Manual Lock Now triggered from tray.");
+									if (currentConfig.EnableLogging)
+									{
+										LogManager.WriteLog("LOCK_NOW", "ALL", "Protection manually re-armed from tray.");
+									}
+
+									if (pipeServer.IsConnected)
+									{
+										await writer.WriteLineAsync("SUCCESS");
+									}
+									return;
+								}
+
 								int separatorIndex = request.IndexOf('|');
 								if (separatorIndex > 0)
 								{
@@ -908,6 +957,7 @@ namespace SecureAppLocker.Service
 												if (string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase))
 												{
 													_authCache["GLOBAL_UNLOCK"] = DateTime.Now.Add(cacheDuration);
+													NotifyTrayStatusChanged();
 													_logger.LogInformation($"GLOBAL Access Granted for {cacheDuration.TotalMinutes} minutes.");
 													if (currentConfig.EnableLogging) LogManager.WriteLog("UNLOCK_GLOBAL", "ALL", $"Timeout: {configTimeout}m (Instant={configTimeout==0})");
 												}
@@ -1109,6 +1159,7 @@ namespace SecureAppLocker.Service
 												_authCache.Clear();
 												_approvedPids.Clear();
 												_safePids.Clear();
+												NotifyTrayStatusChanged();
 												_logger.LogInformation("Configuration updated securely via IPC.");
 												if (pipeServer.IsConnected)
 												{
@@ -1151,6 +1202,79 @@ namespace SecureAppLocker.Service
 					try { await Task.Delay(2000, stoppingToken); } catch { }
 				}
 			}
+		}
+
+		private string BuildTrayStatusPayload()
+		{
+			var currentConfig = _appConfig;
+
+			bool usbActive;
+			string usbLabel;
+			string usbFile;
+			lock (_usbLock)
+			{
+				usbActive = _isUsbUnlocked;
+				usbLabel = _activeUsbLabel;
+				usbFile = _activeUsbKeyFile;
+			}
+
+			usbActive = usbActive && !string.IsNullOrEmpty(usbFile) && File.Exists(usbFile);
+
+			long pausedUntilMs = 0;
+			if (currentConfig.IsActive && currentConfig.PausedUntilUtc.HasValue && currentConfig.PausedUntilUtc.Value > DateTime.UtcNow)
+			{
+				pausedUntilMs = new DateTimeOffset(DateTime.SpecifyKind(currentConfig.PausedUntilUtc.Value, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+			}
+
+			long globalUntilMs = 0;
+			if (currentConfig.IsActive &&
+				string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
+				_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime globalExpiry) &&
+				DateTime.Now < globalExpiry)
+			{
+				globalUntilMs = new DateTimeOffset(globalExpiry.ToUniversalTime()).ToUnixTimeMilliseconds();
+			}
+
+			string langCode = LocalizationManager.NormalizeCode(currentConfig.Language);
+			string escapedLabel = Uri.EscapeDataString(usbActive ? usbLabel : string.Empty);
+
+			return $"ACTIVE={(currentConfig.IsActive ? "1" : "0")};PAUSED_UNTIL={pausedUntilMs};GLOBAL_UNTIL={globalUntilMs};USB={(usbActive ? "1" : "0")};USB_LABEL={escapedLabel};LANG={langCode}";
+		}
+
+		private void NotifyTrayStatusChanged()
+		{
+			string message = $"TRAY_STATUS|{BuildTrayStatusPayload()}";
+
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					using var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_TriggerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
+					await pipeClient.ConnectAsync(500);
+					using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
+					await writer.WriteLineAsync(message);
+				}
+				catch
+				{
+				}
+			});
+		}
+
+		private void NotifyManagerPauseCleared()
+		{
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					using var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_ManagerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
+					await pipeClient.ConnectAsync(300);
+					using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
+					await writer.WriteLineAsync("PAUSE_CLEARED");
+				}
+				catch
+				{
+				}
+			});
 		}
 	}
 }

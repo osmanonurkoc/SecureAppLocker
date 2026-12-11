@@ -1,4 +1,8 @@
 using System;
+using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -78,6 +82,7 @@ namespace SecureAppLocker.Manager
             _pauseTimer.Tick += PauseTimer_Tick;
             LocalizationManager.LanguageChanged += OnLanguageChanged;
             this.Closed += (s, e) => { _pauseTimer.Stop(); Environment.Exit(0); };
+            _ = Task.Run(StartActivationPipeServerAsync);
 
             LoadConfiguration();
             this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
@@ -2345,6 +2350,90 @@ namespace SecureAppLocker.Manager
         {
             byte[] encryptedBytes = CryptoHelper.ProtectLocalData(input);
             return Convert.ToBase64String(encryptedBytes);
+        }
+
+        private const int SW_RESTORE = 9;
+        private const int SW_SHOW = 5;
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        private void BringToFront()
+        {
+            IntPtr hWnd = WindowNative.GetWindowHandle(this);
+            if (hWnd != IntPtr.Zero)
+            {
+                ShowWindow(hWnd, IsIconic(hWnd) ? SW_RESTORE : SW_SHOW);
+                BringWindowToTop(hWnd);
+                SetForegroundWindow(hWnd);
+            }
+
+            this.Activate();
+        }
+
+        private async Task StartActivationPipeServerAsync()
+        {
+            var pipeSecurity = new PipeSecurity();
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Deny));
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
+                PipeAccessRights.ReadWrite,
+                AccessControlType.Allow));
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                PipeAccessRights.ReadWrite,
+                AccessControlType.Allow));
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+
+            while (true)
+            {
+                try
+                {
+                    using var server = NamedPipeServerStreamAcl.Create(
+                        "SecureAppLocker_ManagerPipe",
+                        PipeDirection.In,
+                        NamedPipeServerStream.MaxAllowedServerInstances,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous,
+                        0, 0, pipeSecurity);
+
+                    await server.WaitForConnectionAsync();
+
+                    using var reader = new StreamReader(server);
+                    string? message = await reader.ReadLineAsync();
+                    if (message == "ACTIVATE")
+                    {
+                        DispatcherQueue.TryEnqueue(BringToFront);
+                    }
+                    else if (message == "PAUSE_CLEARED")
+                    {
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            _config.PausedUntilUtc = null;
+                            UpdatePauseUiState();
+                        });
+                    }
+                }
+                catch
+                {
+                    await Task.Delay(500);
+                }
+            }
         }
     }
 

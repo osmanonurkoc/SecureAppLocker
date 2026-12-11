@@ -13,11 +13,13 @@ namespace SecureAppLocker.UI
 	public partial class App : Application
 	{
 		private MainWindow? _mainWindow;
+		private TrayIconManager? _trayIconManager;
 
 		public App()
 		{
 			this.InitializeComponent();
 			this.UnhandledException += App_UnhandledException;
+			AppDomain.CurrentDomain.ProcessExit += (_, _) => _trayIconManager?.Dispose();
 		}
 
 		protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -26,19 +28,17 @@ namespace SecureAppLocker.UI
 
 			var dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
-			// Initialize the main window to keep the application alive.
 			_mainWindow = new MainWindow();
 			_mainWindow.Activate();
 
-			// Run persistent background listener in the user session
 			string[] cmdArgs = Environment.GetCommandLineArgs();
 			bool isManualRun = cmdArgs.Any(a => a.Equals("--trusted-run", StringComparison.OrdinalIgnoreCase));
 
 			if (!isManualRun)
 			{
-				// Mark as the persistent background listener
 				_mainWindow.IsPersistentInstance = true;
 				_mainWindow.AppWindow.Hide();
+				_trayIconManager = new TrayIconManager(dispatcherQueue);
 				Task.Run(() => StartPersistentListenerAsync(dispatcherQueue));
 			}
 			else
@@ -78,7 +78,12 @@ namespace SecureAppLocker.UI
 					using var reader = new StreamReader(server);
 					string? message = await reader.ReadLineAsync();
 
-					if (!string.IsNullOrEmpty(message) && message.StartsWith("TRIGGER|"))
+					if (!string.IsNullOrEmpty(message) && message.StartsWith("TRAY_STATUS|"))
+					{
+						string payload = message.Substring("TRAY_STATUS|".Length);
+						dispatcherQueue?.TryEnqueue(() => _trayIconManager?.ApplyStatusPayload(payload));
+					}
+					else if (!string.IsNullOrEmpty(message) && message.StartsWith("TRIGGER|"))
 					{
 						var parts = message.Split('|');
 						if (parts.Length >= 3)
