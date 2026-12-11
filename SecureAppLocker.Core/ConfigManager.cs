@@ -31,6 +31,19 @@ namespace SecureAppLocker.Core
             return Path.Combine(appFolder, "config.dat");
         }
 
+        public static string GetLockoutFilePath()
+        {
+            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string appFolder = Path.Combine(programData, "SecureAppLocker");
+
+            if (!Directory.Exists(appFolder))
+            {
+                Directory.CreateDirectory(appFolder);
+            }
+
+            return Path.Combine(appFolder, "lockout.dat");
+        }
+
         public static void EnforceSecurityACLs()
         {
             try
@@ -104,6 +117,8 @@ namespace SecureAppLocker.Core
                     var config = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
                     if (config != null && !string.IsNullOrEmpty(config.MasterPasswordHash))
                     {
+                        config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
+                        config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
                         return config;
                     }
                     break;

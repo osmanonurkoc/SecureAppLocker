@@ -33,6 +33,8 @@
     "Prompt.IncorrectPassword": "Hatalı parola.",
     "Prompt.ErrorContactingService": "Servise bağlanırken hata oluştu.",
     "Prompt.CapsLockOn": "Caps Lock açık",
+    "Prompt.IncorrectPasswordRemaining": "Yanlış parola ({0} deneme kaldı).",
+    "Prompt.LockedOutCountdown": "Çok fazla hatalı deneme. {0} sonra tekrar deneyin.",
 
     "Tray.StatusActive": "Koruma aktif",
     "Tray.StatusDisabled": "Koruma devre dışı",
@@ -57,6 +59,8 @@
     "Auth.Login": "Giriş Yap",
     "Auth.Recover": "Kurtar",
     "Auth.InvalidPassword": "Geçersiz ana parola. Lütfen tekrar deneyin.",
+    "Auth.InvalidPasswordRemaining": "Geçersiz ana parola ({0} deneme kaldı).",
+    "Auth.LockedOutCountdown": "Çok fazla hatalı deneme. {0} sonra tekrar deneyin.",
 
     "Recovery.Title": "Çevrimdışı Ana Parola Kurtarma",
     "Recovery.KeyPlaceholder": "Kurtarma Anahtarını Girin (SAL-XXXX...)",
@@ -122,6 +126,14 @@
     "Protection.ResumedMsg": "Koruma devam ettirildi.",
     "Protection.PauseExpiredMsg": "Geçici duraklatma süresi doldu. Koruma yeniden etkin.",
     "Protection.PausedCountdown": "Duraklatıldı. {0}dk {1:D2}sn sonra otomatik açılacak ({2}).",
+    "Protection.LockoutTitle": "Hatalı Deneme Koruması",
+    "Protection.LockoutDesc": "Üst üste hatalı parola girildiğinde doğrulamayı geçici olarak kilitler. Yeniden başlatmalarda korunur.",
+    "Protection.MaxFailedAttempts": "Maksimum Hatalı Deneme",
+    "Protection.LockoutDurationMinutes": "Kilitleme Süresi (Dakika)",
+    "Protection.SaveLockoutSettings": "Kilitleme Ayarlarını Kaydet",
+    "Protection.LockoutEnabledMsg": "Hatalı deneme koruması etkinleştirildi.",
+    "Protection.LockoutDisabledMsg": "Hatalı deneme koruması devre dışı bırakıldı.",
+    "Protection.LockoutSettingsSaved": "Kilitleme ayarları başarıyla kaydedildi.",
 
     "UsbKeys.Title": "Donanım USB Anahtarı",
     "UsbKeys.Description": "Parola istemlerini atlamak için kayıtlı bir USB sürücü takın. Sürücü çıkarıldığında tüm kilit açma önbellekleri anında sıfırlanır ve uygulamalar kilitlenir.",

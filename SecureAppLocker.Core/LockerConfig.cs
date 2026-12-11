@@ -53,5 +53,8 @@ namespace SecureAppLocker.Core
         public string Language { get; set; } = "en";
         public DateTime? PausedUntilUtc { get; set; } = null;
         public List<UsbKeyRule> UsbKeys { get; set; } = new List<UsbKeyRule>();
+        public bool EnableFailedAttemptLockout { get; set; } = true;
+        public int MaxFailedAttempts { get; set; } = 5;
+        public int LockoutDurationMinutes { get; set; } = 5;
     }
 }

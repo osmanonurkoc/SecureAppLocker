@@ -256,6 +256,33 @@
 									<ToggleSwitch x:Name="AutoUnlockSwitch" Grid.Column="1" OnContent="Enabled" OffContent="Disabled" local:Loc.OnContent="Common.Enabled" local:Loc.OffContent="Common.Disabled" IsOn="False" Toggled="AutoUnlockSwitch_Toggled" MinWidth="0" VerticalAlignment="Center" />
 								</Grid>
 							</StackPanel>
+
+							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<Grid>
+									<Grid.ColumnDefinitions>
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="Auto" />
+									</Grid.ColumnDefinitions>
+									<StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+										<TextBlock Text="Failed Attempt Lockout" local:Loc.Key="Protection.LockoutTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+										<TextBlock Text="Temporarily block password verification after repeated failed attempts. Persists across restarts." local:Loc.Key="Protection.LockoutDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+									</StackPanel>
+									<ToggleSwitch x:Name="LockoutSwitch" Grid.Column="1" OnContent="Enabled" OffContent="Disabled" local:Loc.OnContent="Common.Enabled" local:Loc.OffContent="Common.Disabled" IsOn="True" Toggled="LockoutSwitch_Toggled" MinWidth="0" VerticalAlignment="Center" />
+								</Grid>
+
+								<StackPanel x:Name="LockoutSettingsContainer" Spacing="12">
+									<Border BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" />
+									<Grid ColumnSpacing="16">
+										<Grid.ColumnDefinitions>
+											<ColumnDefinition Width="*" />
+											<ColumnDefinition Width="*" />
+										</Grid.ColumnDefinitions>
+										<NumberBox x:Name="MaxFailedAttemptsBox" Grid.Column="0" Header="Max Failed Attempts" local:Loc.Header="Protection.MaxFailedAttempts" Minimum="3" Maximum="20" Value="5" SpinButtonPlacementMode="Inline" HorizontalAlignment="Stretch" />
+										<NumberBox x:Name="LockoutDurationBox" Grid.Column="1" Header="Lockout Duration (Minutes)" local:Loc.Header="Protection.LockoutDurationMinutes" Minimum="1" Maximum="60" Value="5" SpinButtonPlacementMode="Inline" HorizontalAlignment="Stretch" />
+									</Grid>
+									<Button Content="Save Lockout Settings" local:Loc.Key="Protection.SaveLockoutSettings" Style="{ThemeResource AccentButtonStyle}" Click="SaveLockoutSettings_Click" HorizontalAlignment="Right" MinWidth="180" />
+								</StackPanel>
+							</StackPanel>
 						</StackPanel>
 
 						<!-- USB Keys Page -->

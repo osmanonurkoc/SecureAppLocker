@@ -62,6 +62,9 @@ namespace SecureAppLocker.Service
 		
 		private readonly object _promptLock = new object();
 		private readonly object _usbLock = new object();
+		private readonly object _lockoutLock = new object();
+		private int _failedAttempts = 0;
+		private DateTime? _lockoutUntilUtc = null;
 		private volatile bool _isUsbUnlocked = false;
 		private string _activeUsbKeyFile = string.Empty;
 		private string _activeUsbLabel = string.Empty;
@@ -151,6 +154,7 @@ namespace SecureAppLocker.Service
 			}
 
 			LoadDynamicConfiguration();
+			LoadLockoutState();
 			SetupConfigWatcher();
 
 			// 0. Start WTS Session Lock Watcher
@@ -861,7 +865,18 @@ namespace SecureAppLocker.Service
 									{
 										var currentConfig = _appConfig;
 										string langCode = LocalizationManager.NormalizeCode(currentConfig.Language);
-										await writer.WriteLineAsync($"AUTO_UNLOCK={(currentConfig.AutoUnlockOnMatch ? "1" : "0")};LANG={langCode}");
+										int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+										await writer.WriteLineAsync($"AUTO_UNLOCK={(currentConfig.AutoUnlockOnMatch ? "1" : "0")};LANG={langCode};LOCKOUT_SEC={lockoutSec}");
+									}
+									return;
+								}
+
+								if (request == "GET_LOCKOUT_STATUS")
+								{
+									if (pipeServer.IsConnected)
+									{
+										int lockoutSec = GetRemainingLockoutSeconds(_appConfig);
+										await writer.WriteLineAsync($"LOCKOUT_SEC={lockoutSec}");
 									}
 									return;
 								}
@@ -924,6 +939,16 @@ namespace SecureAppLocker.Service
 											string password = parts[2];
 											var currentConfig = _appConfig;
 
+											int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+											if (lockoutSec > 0)
+											{
+												if (pipeServer.IsConnected)
+												{
+													await writer.WriteLineAsync($"LOCKED_OUT|{lockoutSec}");
+												}
+												return;
+											}
+
 											if (isSilent && !currentConfig.AutoUnlockOnMatch)
 											{
 												if (pipeServer.IsConnected)
@@ -951,6 +976,7 @@ namespace SecureAppLocker.Service
 
 											if (isValid)
 											{
+												ResetLockoutState();
 												int configTimeout = currentConfig.TimeoutMinutes >= 0 ? currentConfig.TimeoutMinutes : 5;
 												TimeSpan cacheDuration = configTimeout == 0 ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(configTimeout);
 
@@ -1007,12 +1033,25 @@ namespace SecureAppLocker.Service
 											}
 											else
 											{
-												if (pipeServer.IsConnected)
+												if (isSilent)
 												{
-													await writer.WriteLineAsync(isSilent ? "NO_MATCH" : "INVALID");
+													if (pipeServer.IsConnected)
+													{
+														await writer.WriteLineAsync("NO_MATCH");
+													}
 												}
-												if (!isSilent)
+												else
 												{
+													var (lockedOut, value) = RecordFailedAttempt(currentConfig, appKey);
+													string reply = lockedOut
+														? $"LOCKED_OUT|{value}"
+														: (value > 0 ? $"INVALID|{value}" : "INVALID");
+
+													if (pipeServer.IsConnected)
+													{
+														await writer.WriteLineAsync(reply);
+													}
+
 													_logger.LogWarning($"Invalid password attempt for {appKey}.");
 													if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", appKey, "Wrong master password entered.");
 												}
@@ -1028,6 +1067,13 @@ namespace SecureAppLocker.Service
 											string targetPath = parts[1].Trim();
 											string password = parts[2];
 											var currentConfig = _appConfig;
+
+											int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+											if (lockoutSec > 0)
+											{
+												if (pipeServer.IsConnected) await writer.WriteLineAsync($"LOCKED_OUT|{lockoutSec}");
+												return;
+											}
 
 											if (isSilent && !currentConfig.AutoUnlockOnMatch)
 											{
@@ -1046,14 +1092,68 @@ namespace SecureAppLocker.Service
 
 											if (isValid)
 											{
+												ResetLockoutState();
 												_pendingTrustedRuns[targetPath] = DateTime.Now.AddSeconds(15);
 												if (pipeServer.IsConnected) await writer.WriteLineAsync("SUCCESS");
 												_logger.LogInformation($"Pre-auth granted for Trusted Run. Waiting for: {targetPath}");
 											}
 											else
 											{
-												if (pipeServer.IsConnected) await writer.WriteLineAsync(isSilent ? "NO_MATCH" : "INVALID");
+												if (isSilent)
+												{
+													if (pipeServer.IsConnected) await writer.WriteLineAsync("NO_MATCH");
+												}
+												else
+												{
+													string targetName = Path.GetFileName(targetPath);
+													var (lockedOut, value) = RecordFailedAttempt(currentConfig, string.IsNullOrEmpty(targetName) ? "TRUSTED_RUN" : targetName);
+													string reply = lockedOut
+														? $"LOCKED_OUT|{value}"
+														: (value > 0 ? $"INVALID|{value}" : "INVALID");
+
+													if (pipeServer.IsConnected) await writer.WriteLineAsync(reply);
+													_logger.LogWarning($"Invalid password attempt for Trusted Run: {targetPath}");
+													if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", string.IsNullOrEmpty(targetName) ? "TRUSTED_RUN" : targetName, "Wrong master password entered.");
+												}
 											}
+										}
+									}
+									else if (command == "VERIFY_MASTER")
+									{
+										string password = request.Substring(separatorIndex + 1);
+										var currentConfig = _appConfig;
+
+										int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+										if (lockoutSec > 0)
+										{
+											if (pipeServer.IsConnected) await writer.WriteLineAsync($"LOCKED_OUT|{lockoutSec}");
+											return;
+										}
+
+										bool isValid = false;
+										try
+										{
+											byte[] encryptedBytes = Convert.FromBase64String(currentConfig.MasterPasswordHash);
+											string decryptedPassword = CryptoHelper.UnprotectLocalData(encryptedBytes);
+											isValid = (password == decryptedPassword);
+										}
+										catch { isValid = false; }
+
+										if (isValid)
+										{
+											ResetLockoutState();
+											if (pipeServer.IsConnected) await writer.WriteLineAsync("SUCCESS");
+										}
+										else
+										{
+											var (lockedOut, value) = RecordFailedAttempt(currentConfig, "MANAGER_LOGIN");
+											string reply = lockedOut
+												? $"LOCKED_OUT|{value}"
+												: (value > 0 ? $"INVALID|{value}" : "INVALID");
+
+											if (pipeServer.IsConnected) await writer.WriteLineAsync(reply);
+											_logger.LogWarning("Invalid password attempt for Manager login.");
+											if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", "MANAGER_LOGIN", "Wrong master password entered.");
 										}
 									}
 									else if (command == "CANCEL")
@@ -1153,9 +1253,12 @@ namespace SecureAppLocker.Service
 											var config = System.Text.Json.JsonSerializer.Deserialize<LockerConfig>(json, ConfigManager.JsonOptions);
 											if (config != null)
 											{
+												config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
+												config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
 												ConfigManager.SaveConfigLocal(config);
 												Interlocked.Exchange(ref _appConfig, config);
 												Interlocked.Exchange(ref _usbRecheckRequested, 1);
+												ResetLockoutState();
 												_authCache.Clear();
 												_approvedPids.Clear();
 												_safePids.Clear();
@@ -1275,6 +1378,159 @@ namespace SecureAppLocker.Service
 				{
 				}
 			});
+		}
+
+		private sealed class LockoutState
+		{
+			public int FailedAttempts { get; set; }
+			public DateTime? LockoutUntilUtc { get; set; }
+		}
+
+		private void LoadLockoutState()
+		{
+			lock (_lockoutLock)
+			{
+				try
+				{
+					string path = ConfigManager.GetLockoutFilePath();
+					if (!File.Exists(path))
+						return;
+
+					string json = File.ReadAllText(path);
+					var state = JsonSerializer.Deserialize<LockoutState>(json, ConfigManager.JsonOptions);
+					if (state == null)
+						return;
+
+					if (state.LockoutUntilUtc.HasValue)
+					{
+						DateTime utcUntil = DateTime.SpecifyKind(state.LockoutUntilUtc.Value, DateTimeKind.Utc);
+						if (utcUntil > DateTime.UtcNow)
+						{
+							_lockoutUntilUtc = utcUntil;
+							_failedAttempts = 0;
+						}
+						else
+						{
+							_lockoutUntilUtc = null;
+							_failedAttempts = 0;
+							SaveLockoutStateLocked();
+						}
+					}
+					else
+					{
+						_failedAttempts = Math.Max(0, state.FailedAttempts);
+					}
+				}
+				catch (Exception ex)
+				{
+					_logger.LogDebug($"Failed to load lockout state: {ex.Message}");
+				}
+			}
+		}
+
+		private void SaveLockoutStateLocked()
+		{
+			try
+			{
+				string path = ConfigManager.GetLockoutFilePath();
+				if (_failedAttempts == 0 && !_lockoutUntilUtc.HasValue)
+				{
+					if (File.Exists(path))
+						File.Delete(path);
+					return;
+				}
+
+				var state = new LockoutState
+				{
+					FailedAttempts = _failedAttempts,
+					LockoutUntilUtc = _lockoutUntilUtc
+				};
+
+				string json = JsonSerializer.Serialize(state, ConfigManager.JsonOptions);
+				string tempPath = path + ".tmp";
+				File.WriteAllText(tempPath, json);
+				File.Move(tempPath, path, overwrite: true);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogDebug($"Failed to save lockout state: {ex.Message}");
+			}
+		}
+
+		private int GetRemainingLockoutSeconds(LockerConfig config)
+		{
+			if (!config.EnableFailedAttemptLockout)
+				return 0;
+
+			lock (_lockoutLock)
+			{
+				if (!_lockoutUntilUtc.HasValue)
+					return 0;
+
+				TimeSpan remaining = _lockoutUntilUtc.Value - DateTime.UtcNow;
+				if (remaining > TimeSpan.Zero)
+					return (int)Math.Ceiling(remaining.TotalSeconds);
+
+				_lockoutUntilUtc = null;
+				_failedAttempts = 0;
+				SaveLockoutStateLocked();
+				return 0;
+			}
+		}
+
+		private (bool LockedOut, int Value) RecordFailedAttempt(LockerConfig config, string context)
+		{
+			if (!config.EnableFailedAttemptLockout)
+				return (false, -1);
+
+			lock (_lockoutLock)
+			{
+				if (_lockoutUntilUtc.HasValue)
+				{
+					TimeSpan existing = _lockoutUntilUtc.Value - DateTime.UtcNow;
+					if (existing > TimeSpan.Zero)
+						return (true, (int)Math.Ceiling(existing.TotalSeconds));
+
+					_lockoutUntilUtc = null;
+					_failedAttempts = 0;
+				}
+
+				int maxAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
+				int durationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
+
+				_failedAttempts++;
+
+				if (_failedAttempts >= maxAttempts)
+				{
+					_lockoutUntilUtc = DateTime.UtcNow.AddMinutes(durationMinutes);
+					_failedAttempts = 0;
+					SaveLockoutStateLocked();
+
+					_logger.LogWarning($"Lockout triggered for {durationMinutes}m after {maxAttempts} failed attempts ({context}).");
+					if (config.EnableLogging)
+					{
+						LogManager.WriteLog("LOCKOUT", context, $"Locked out for {durationMinutes}m after {maxAttempts} failed attempts.");
+					}
+
+					return (true, durationMinutes * 60);
+				}
+
+				SaveLockoutStateLocked();
+				return (false, maxAttempts - _failedAttempts);
+			}
+		}
+
+		private void ResetLockoutState()
+		{
+			lock (_lockoutLock)
+			{
+				if (_failedAttempts == 0 && !_lockoutUntilUtc.HasValue)
+					return;
+
+				_failedAttempts = 0;
+				_lockoutUntilUtc = null;
+				SaveLockoutStateLocked();
+			}
 		}
 	}
 }

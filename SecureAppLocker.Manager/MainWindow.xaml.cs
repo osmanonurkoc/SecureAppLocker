@@ -106,7 +106,13 @@ namespace SecureAppLocker.Manager
             while (true)
             {
                 var passwordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Auth.PasswordPlaceholder", "Enter Master Password") };
-                var errorTextBlock = new TextBlock { Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
+                var errorTextBlock = new TextBlock
+                {
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red),
+                    Visibility = Visibility.Collapsed,
+                    Margin = new Thickness(0, 8, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                };
                 var stackPanel = new StackPanel { Children = { passwordBox, errorTextBlock } };
 
                 var dialog = new ContentDialog
@@ -120,28 +126,126 @@ namespace SecureAppLocker.Manager
                     XamlRoot = this.Content.XamlRoot
                 };
 
+                DateTime? dialogLockoutUntilUtc = null;
+                var lockoutTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+
+                void UpdateDialogLockoutUi()
+                {
+                    if (!dialogLockoutUntilUtc.HasValue || DateTime.UtcNow >= dialogLockoutUntilUtc.Value)
+                    {
+                        dialogLockoutUntilUtc = null;
+                        lockoutTimer.Stop();
+                        passwordBox.IsEnabled = true;
+                        dialog.IsPrimaryButtonEnabled = true;
+                        errorTextBlock.Visibility = Visibility.Collapsed;
+                        return;
+                    }
+
+                    TimeSpan rem = dialogLockoutUntilUtc.Value - DateTime.UtcNow;
+                    string formatted = rem.TotalHours >= 1
+                        ? $"{(int)rem.TotalHours}:{rem.Minutes:D2}:{rem.Seconds:D2}"
+                        : $"{(int)rem.TotalMinutes:D2}:{rem.Seconds:D2}";
+                    passwordBox.IsEnabled = false;
+                    dialog.IsPrimaryButtonEnabled = false;
+                    errorTextBlock.Text = LocalizationManager.F("Auth.LockedOutCountdown", "Too many failed attempts. Try again in {0}.", formatted);
+                    errorTextBlock.Visibility = Visibility.Visible;
+                }
+
+                void StartDialogLockout(int seconds)
+                {
+                    dialogLockoutUntilUtc = DateTime.UtcNow.AddSeconds(seconds);
+                    passwordBox.Password = string.Empty;
+                    UpdateDialogLockoutUi();
+                    if (!lockoutTimer.IsEnabled)
+                        lockoutTimer.Start();
+                }
+
+                lockoutTimer.Tick += (_, _) => UpdateDialogLockoutUi();
+
+                string? statusReply = await SendCommandPipeRequestAsync("GET_LOCKOUT_STATUS");
+                if (statusReply != null && statusReply.StartsWith("LOCKOUT_SEC=", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(statusReply.Substring("LOCKOUT_SEC=".Length), out int initialLockoutSec) && initialLockoutSec > 0)
+                {
+                    StartDialogLockout(initialLockoutSec);
+                }
+
                 bool isAuthenticated = false;
-                dialog.Closing += (s, args) =>
+                dialog.Closing += async (s, args) =>
                 {
                     if (args.Result == ContentDialogResult.Primary && !isAuthenticated)
                     {
-                        if (VerifyDPAPIPassword(passwordBox.Password, _config.MasterPasswordHash))
+                        var deferral = args.GetDeferral();
+                        try
                         {
-                            isAuthenticated = true;
+                            if (dialogLockoutUntilUtc.HasValue && DateTime.UtcNow < dialogLockoutUntilUtc.Value)
+                            {
+                                args.Cancel = true;
+                                return;
+                            }
+
+                            string enteredPassword = passwordBox.Password;
+                            passwordBox.IsEnabled = false;
+                            dialog.IsPrimaryButtonEnabled = false;
+
+                            string? reply = await SendCommandPipeRequestAsync($"VERIFY_MASTER|{enteredPassword}");
+
+                            if (reply == "SUCCESS")
+                            {
+                                isAuthenticated = true;
+                            }
+                            else if (reply != null && reply.StartsWith("LOCKED_OUT|", StringComparison.Ordinal) &&
+                                int.TryParse(reply.Substring("LOCKED_OUT|".Length), out int lockoutSec) && lockoutSec > 0)
+                            {
+                                args.Cancel = true;
+                                StartDialogLockout(lockoutSec);
+                            }
+                            else if (reply != null && reply.StartsWith("INVALID|", StringComparison.Ordinal) &&
+                                int.TryParse(reply.Substring("INVALID|".Length), out int remaining) && remaining > 0)
+                            {
+                                args.Cancel = true;
+                                passwordBox.IsEnabled = true;
+                                dialog.IsPrimaryButtonEnabled = true;
+                                passwordBox.Password = string.Empty;
+                                errorTextBlock.Text = LocalizationManager.F("Auth.InvalidPasswordRemaining", "Invalid master password ({0} attempts left).", remaining);
+                                errorTextBlock.Visibility = Visibility.Visible;
+                            }
+                            else if (reply == "INVALID")
+                            {
+                                args.Cancel = true;
+                                passwordBox.IsEnabled = true;
+                                dialog.IsPrimaryButtonEnabled = true;
+                                passwordBox.Password = string.Empty;
+                                errorTextBlock.Text = LocalizationManager.T("Auth.InvalidPassword", "Invalid master password. Please try again.");
+                                errorTextBlock.Visibility = Visibility.Visible;
+                            }
+                            else
+                            {
+                                if (VerifyDPAPIPassword(enteredPassword, _config.MasterPasswordHash))
+                                {
+                                    isAuthenticated = true;
+                                }
+                                else
+                                {
+                                    args.Cancel = true;
+                                    passwordBox.IsEnabled = true;
+                                    dialog.IsPrimaryButtonEnabled = true;
+                                    passwordBox.Password = string.Empty;
+                                    errorTextBlock.Text = LocalizationManager.T("Auth.InvalidPassword", "Invalid master password. Please try again.");
+                                    errorTextBlock.Visibility = Visibility.Visible;
+                                }
+                            }
                         }
-                        else
+                        finally
                         {
-                            args.Cancel = true;
-                            passwordBox.Password = string.Empty;
-                            errorTextBlock.Text = LocalizationManager.T("Auth.InvalidPassword", "Invalid master password. Please try again.");
-                            errorTextBlock.Visibility = Visibility.Visible;
+                            deferral.Complete();
                         }
                     }
                 };
 
                 var result = await dialog.ShowAsync();
-                
-                if (result == ContentDialogResult.Primary && isAuthenticated)
+                lockoutTimer.Stop();
+
+                if (isAuthenticated)
                 {
                     MainRootGrid.Visibility = Visibility.Visible;
                     _ = CheckForUpdatesAsync(silent: true);
@@ -223,6 +327,9 @@ namespace SecureAppLocker.Manager
                     tempConfig.EnableLogging = _config.EnableLogging;
                     tempConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
                     tempConfig.Language = _config.Language;
+                    tempConfig.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
+                    tempConfig.MaxFailedAttempts = _config.MaxFailedAttempts;
+                    tempConfig.LockoutDurationMinutes = _config.LockoutDurationMinutes;
                     tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -313,6 +420,24 @@ namespace SecureAppLocker.Manager
                 AutoUnlockSwitch.Toggled -= AutoUnlockSwitch_Toggled;
                 AutoUnlockSwitch.IsOn = _config.AutoUnlockOnMatch;
                 AutoUnlockSwitch.Toggled += AutoUnlockSwitch_Toggled;
+            }
+            if (LockoutSwitch != null)
+            {
+                LockoutSwitch.Toggled -= LockoutSwitch_Toggled;
+                LockoutSwitch.IsOn = _config.EnableFailedAttemptLockout;
+                LockoutSwitch.Toggled += LockoutSwitch_Toggled;
+            }
+            if (LockoutSettingsContainer != null)
+            {
+                LockoutSettingsContainer.Visibility = _config.EnableFailedAttemptLockout ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (MaxFailedAttemptsBox != null)
+            {
+                MaxFailedAttemptsBox.Value = Math.Clamp(_config.MaxFailedAttempts, 3, 20);
+            }
+            if (LockoutDurationBox != null)
+            {
+                LockoutDurationBox.Value = Math.Clamp(_config.LockoutDurationMinutes, 1, 60);
             }
 
             if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
@@ -1498,6 +1623,38 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        private async void LockoutSwitch_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_config == null || LockoutSwitch == null) return;
+
+            if (LockoutSettingsContainer != null)
+                LockoutSettingsContainer.Visibility = LockoutSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+
+            if (_config.EnableFailedAttemptLockout != LockoutSwitch.IsOn)
+            {
+                _config.EnableFailedAttemptLockout = LockoutSwitch.IsOn;
+                await SaveConfigAndNotifyAsync(_config.EnableFailedAttemptLockout
+                    ? LocalizationManager.T("Protection.LockoutEnabledMsg", "Failed attempt lockout enabled.")
+                    : LocalizationManager.T("Protection.LockoutDisabledMsg", "Failed attempt lockout disabled."));
+            }
+        }
+
+        private async void SaveLockoutSettings_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+
+            int maxAttempts = double.IsNaN(MaxFailedAttemptsBox.Value) ? 5 : Math.Clamp((int)MaxFailedAttemptsBox.Value, 3, 20);
+            int durationMinutes = double.IsNaN(LockoutDurationBox.Value) ? 5 : Math.Clamp((int)LockoutDurationBox.Value, 1, 60);
+
+            MaxFailedAttemptsBox.Value = maxAttempts;
+            LockoutDurationBox.Value = durationMinutes;
+
+            _config.MaxFailedAttempts = maxAttempts;
+            _config.LockoutDurationMinutes = durationMinutes;
+
+            await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.LockoutSettingsSaved", "Lockout settings saved successfully."));
+        }
+
         private static readonly System.Text.Json.JsonSerializerOptions BackupJsonOptions = new()
         {
             TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
@@ -1775,7 +1932,10 @@ namespace SecureAppLocker.Manager
                     PollingIntervalMs = activeConfig.PollingIntervalMs,
                     EnableLogging = activeConfig.EnableLogging,
                     AutoUnlockOnMatch = activeConfig.AutoUnlockOnMatch,
-                    Language = activeConfig.Language
+                    Language = activeConfig.Language,
+                    EnableFailedAttemptLockout = activeConfig.EnableFailedAttemptLockout,
+                    MaxFailedAttempts = Math.Clamp(activeConfig.MaxFailedAttempts, 3, 20),
+                    LockoutDurationMinutes = Math.Clamp(activeConfig.LockoutDurationMinutes, 1, 60)
                 };
 
                 string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
@@ -1949,6 +2109,9 @@ namespace SecureAppLocker.Manager
                     freshConfig.EnableLogging = backup.EnableLogging;
                     freshConfig.AutoUnlockOnMatch = backup.AutoUnlockOnMatch;
                     freshConfig.Language = LocalizationManager.NormalizeCode(backup.Language);
+                    freshConfig.EnableFailedAttemptLockout = backup.EnableFailedAttemptLockout;
+                    freshConfig.MaxFailedAttempts = Math.Clamp(backup.MaxFailedAttempts, 3, 20);
+                    freshConfig.LockoutDurationMinutes = Math.Clamp(backup.LockoutDurationMinutes, 1, 60);
                 }
                 else
                 {
@@ -2042,6 +2205,9 @@ namespace SecureAppLocker.Manager
             tempConfig.EnableLogging = _config.EnableLogging;
             tempConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
             tempConfig.Language = _config.Language;
+            tempConfig.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
+            tempConfig.MaxFailedAttempts = _config.MaxFailedAttempts;
+            tempConfig.LockoutDurationMinutes = _config.LockoutDurationMinutes;
             tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -2212,6 +2378,9 @@ namespace SecureAppLocker.Manager
                 freshConfig.EnableLogging = _config.EnableLogging;
                 freshConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
                 freshConfig.Language = LocalizationManager.NormalizeCode(_config.Language);
+                freshConfig.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
+                freshConfig.MaxFailedAttempts = Math.Clamp(_config.MaxFailedAttempts, 3, 20);
+                freshConfig.LockoutDurationMinutes = Math.Clamp(_config.LockoutDurationMinutes, 1, 60);
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -2350,6 +2519,25 @@ namespace SecureAppLocker.Manager
         {
             byte[] encryptedBytes = CryptoHelper.ProtectLocalData(input);
             return Convert.ToBase64String(encryptedBytes);
+        }
+
+        private static async Task<string?> SendCommandPipeRequestAsync(string request)
+        {
+            try
+            {
+                using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(1500);
+
+                using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
+                using var reader = new StreamReader(client, leaveOpen: true);
+
+                await writer.WriteLineAsync(request);
+                return await reader.ReadLineAsync();
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private const int SW_RESTORE = 9;
@@ -2499,5 +2687,8 @@ namespace SecureAppLocker.Manager
         public bool EnableLogging { get; set; } = true;
         public bool AutoUnlockOnMatch { get; set; } = false;
         public string Language { get; set; } = "en";
+        public bool EnableFailedAttemptLockout { get; set; } = true;
+        public int MaxFailedAttempts { get; set; } = 5;
+        public int LockoutDurationMinutes { get; set; } = 5;
     }
 }

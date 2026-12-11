@@ -33,6 +33,8 @@
     "Prompt.IncorrectPassword": "Incorrect password.",
     "Prompt.ErrorContactingService": "Error contacting Service.",
     "Prompt.CapsLockOn": "Caps Lock is on",
+    "Prompt.IncorrectPasswordRemaining": "Incorrect password ({0} left).",
+    "Prompt.LockedOutCountdown": "Too many attempts. Try again in {0}.",
 
     "Tray.StatusActive": "Protection active",
     "Tray.StatusDisabled": "Protection disabled",
@@ -57,6 +59,8 @@
     "Auth.Login": "Login",
     "Auth.Recover": "Recover",
     "Auth.InvalidPassword": "Invalid master password. Please try again.",
+    "Auth.InvalidPasswordRemaining": "Invalid master password ({0} attempts left).",
+    "Auth.LockedOutCountdown": "Too many failed attempts. Try again in {0}.",
 
     "Recovery.Title": "Offline Master Password Recovery",
     "Recovery.KeyPlaceholder": "Enter Recovery Key (SAL-XXXX...)",
@@ -122,6 +126,14 @@
     "Protection.ResumedMsg": "Protection resumed.",
     "Protection.PauseExpiredMsg": "Timed pause expired. Protection is active again.",
     "Protection.PausedCountdown": "Paused. Auto-rearms in {0}m {1:D2}s (at {2}).",
+    "Protection.LockoutTitle": "Failed Attempt Lockout",
+    "Protection.LockoutDesc": "Temporarily block password verification after repeated failed attempts. Persists across restarts.",
+    "Protection.MaxFailedAttempts": "Max Failed Attempts",
+    "Protection.LockoutDurationMinutes": "Lockout Duration (Minutes)",
+    "Protection.SaveLockoutSettings": "Save Lockout Settings",
+    "Protection.LockoutEnabledMsg": "Failed attempt lockout enabled.",
+    "Protection.LockoutDisabledMsg": "Failed attempt lockout disabled.",
+    "Protection.LockoutSettingsSaved": "Lockout settings saved successfully.",
 
     "UsbKeys.Title": "Hardware USB Key",
     "UsbKeys.Description": "Plug in a registered USB drive to bypass password prompts. Removing it immediately resets all unlock caches.",

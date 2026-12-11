@@ -26,6 +26,8 @@ namespace SecureAppLocker.UI
 		private bool _isPromptActive = false;
 		private CancellationTokenSource? _autoUnlockCts;
 		private int _promptSessionId = 0;
+		private readonly DispatcherTimer _lockoutTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+		private DateTime? _lockoutUntilUtc;
 
 		private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 		private const uint SWP_NOSIZE = 0x0001;
@@ -82,6 +84,7 @@ namespace SecureAppLocker.UI
 			CustomizeWindowStructure();
 			this.Closed += MainWindow_Closed;
 			this.Activated += MainWindow_Activated;
+			_lockoutTimer.Tick += LockoutTimer_Tick;
 			ApplyLocalization();
 			UpdateCapsLockIndicator();
 
@@ -125,13 +128,23 @@ namespace SecureAppLocker.UI
 			_displayName = displayName;
 
 			UpdateAppPathText();
-			
-			PasswordInput.IsEnabled = true;
-			RunAsAdminCheckBox.IsEnabled = true;
+
 			PasswordInput.Password = string.Empty;
-			PasswordInput.Header = string.Empty;
 			RunAsAdminCheckBox.IsChecked = _isElevated;
 			_isPromptActive = true;
+
+			if (IsLockedOut())
+			{
+				SetInputsLocked(true);
+				UpdateLockoutHeader();
+				if (!_lockoutTimer.IsEnabled)
+					_lockoutTimer.Start();
+			}
+			else
+			{
+				ClearLockoutCountdown(focusInput: false);
+				PasswordInput.Header = string.Empty;
+			}
 
 			ExtractAndDisplayIcon(targetPath);
 			_ = RefreshUiSettingsAsync(sessionId);
@@ -163,6 +176,11 @@ namespace SecureAppLocker.UI
 			SubmitButton.Content = LocalizationManager.T("Common.OK", "OK");
 			CancelButton.Content = LocalizationManager.T("Common.Cancel", "Cancel");
 			UpdateAppPathText();
+
+			if (IsLockedOut())
+			{
+				UpdateLockoutHeader();
+			}
 		}
 
 		private async void ExtractAndDisplayIcon(string targetPath)
@@ -243,7 +261,10 @@ namespace SecureAppLocker.UI
 			ForceForegroundWindow();
 			this.Activate();
 			UpdateCapsLockIndicator();
-			FocusPasswordInput();
+			if (!IsLockedOut())
+			{
+				FocusPasswordInput();
+			}
 		}
 
 		private void ForceForegroundWindow()
@@ -307,6 +328,7 @@ namespace SecureAppLocker.UI
 		private void ExitOrHide()
 		{
 			CancelAutoUnlockCheck();
+			_lockoutTimer.Stop();
 			_isPromptActive = false;
 			_isVerifying = false;
 			PasswordInput.Password = string.Empty;
@@ -364,7 +386,7 @@ namespace SecureAppLocker.UI
 
 		private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
 		{
-			if (!_autoUnlockOnMatch || !_isPromptActive || _isVerifying)
+			if (!_autoUnlockOnMatch || !_isPromptActive || _isVerifying || IsLockedOut())
 				return;
 
 			ScheduleAutoUnlockCheck();
@@ -384,6 +406,7 @@ namespace SecureAppLocker.UI
 
 			bool autoUnlock = false;
 			string langCode = LocalizationManager.DefaultLanguageCode;
+			int lockoutSeconds = 0;
 
 			if (!string.IsNullOrWhiteSpace(response))
 			{
@@ -403,12 +426,24 @@ namespace SecureAppLocker.UI
 					{
 						langCode = val;
 					}
+					else if (key.Equals("LOCKOUT_SEC", StringComparison.OrdinalIgnoreCase))
+					{
+						int.TryParse(val, out lockoutSeconds);
+					}
 				}
 			}
 
 			_autoUnlockOnMatch = autoUnlock;
 			LocalizationManager.LoadLanguage(langCode);
 			ApplyLocalization();
+
+			if (lockoutSeconds > 0)
+			{
+				StartLockoutCountdown(lockoutSeconds);
+				return;
+			}
+
+			ClearLockoutCountdown(focusInput: false);
 
 			if (_autoUnlockOnMatch && !_isVerifying && !string.IsNullOrEmpty(PasswordInput.Password))
 			{
@@ -471,6 +506,11 @@ namespace SecureAppLocker.UI
 			{
 				_isVerifying = true;
 				CompleteUnlock();
+			}
+			else if (response != null && response.StartsWith("LOCKED_OUT|", StringComparison.Ordinal) &&
+				int.TryParse(response.Substring("LOCKED_OUT|".Length), out int lockoutSec) && lockoutSec > 0)
+			{
+				StartLockoutCountdown(lockoutSec);
 			}
 		}
 
@@ -536,7 +576,7 @@ namespace SecureAppLocker.UI
 
 		private async Task VerifyPasswordAsync()
 		{
-			if (_isVerifying || !_isPromptActive) return;
+			if (_isVerifying || !_isPromptActive || IsLockedOut()) return;
 
 			string enteredPassword = PasswordInput.Password;
 			if (string.IsNullOrEmpty(enteredPassword)) return;
@@ -544,8 +584,7 @@ namespace SecureAppLocker.UI
 			CancelAutoUnlockCheck();
 			int sessionId = _promptSessionId;
 			_isVerifying = true;
-			PasswordInput.IsEnabled = false;
-			RunAsAdminCheckBox.IsEnabled = false;
+			SetInputsLocked(true);
 			PasswordInput.Header = LocalizationManager.T("Prompt.Verifying", "Verifying...");
 
 			string command = _isTrustedRun
@@ -556,40 +595,138 @@ namespace SecureAppLocker.UI
 
 			if (sessionId != _promptSessionId || !_isPromptActive)
 			{
-				PasswordInput.IsEnabled = true;
-				RunAsAdminCheckBox.IsEnabled = true;
+				SetInputsLocked(IsLockedOut());
 				return;
 			}
 
-			PasswordInput.IsEnabled = true;
-			RunAsAdminCheckBox.IsEnabled = true;
-
 			if (response == "SUCCESS")
 			{
+				ClearLockoutCountdown(focusInput: false);
 				CompleteUnlock();
+			}
+			else if (response != null && response.StartsWith("LOCKED_OUT|", StringComparison.Ordinal) &&
+				int.TryParse(response.Substring("LOCKED_OUT|".Length), out int lockoutSec) && lockoutSec > 0)
+			{
+				_isVerifying = false;
+				StartLockoutCountdown(lockoutSec);
+			}
+			else if (response != null && response.StartsWith("INVALID|", StringComparison.Ordinal) &&
+				int.TryParse(response.Substring("INVALID|".Length), out int remainingAttempts) && remainingAttempts > 0)
+			{
+				SetInputsLocked(false);
+				PasswordInput.Password = string.Empty;
+				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
+				{
+					Text = LocalizationManager.F("Prompt.IncorrectPasswordRemaining", "Incorrect password ({0} left).", remainingAttempts),
+					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red),
+					TextWrapping = TextWrapping.Wrap
+				};
+				_isVerifying = false;
+				FocusPasswordInput();
 			}
 			else if (response == "INVALID" || response == "FAIL")
 			{
+				SetInputsLocked(false);
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
 				{
 					Text = LocalizationManager.T("Prompt.IncorrectPassword", "Incorrect password."),
-					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red)
+					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red),
+					TextWrapping = TextWrapping.Wrap
 				};
 				_isVerifying = false;
 				FocusPasswordInput();
 			}
 			else
 			{
+				SetInputsLocked(false);
 				PasswordInput.Password = string.Empty;
 				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
 				{
 					Text = LocalizationManager.T("Prompt.ErrorContactingService", "Error contacting Service."),
-					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red)
+					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red),
+					TextWrapping = TextWrapping.Wrap
 				};
 				_isVerifying = false;
 				FocusPasswordInput();
 			}
+		}
+
+		private bool IsLockedOut()
+		{
+			return _lockoutUntilUtc.HasValue && _lockoutUntilUtc.Value > DateTime.UtcNow;
+		}
+
+		private void SetInputsLocked(bool locked)
+		{
+			PasswordInput.IsEnabled = !locked;
+			RunAsAdminCheckBox.IsEnabled = !locked;
+			SubmitButton.IsEnabled = !locked;
+		}
+
+		private void StartLockoutCountdown(int seconds)
+		{
+			CancelAutoUnlockCheck();
+			_lockoutUntilUtc = DateTime.UtcNow.AddSeconds(seconds);
+			PasswordInput.Password = string.Empty;
+			SetInputsLocked(true);
+			UpdateLockoutHeader();
+
+			if (!_lockoutTimer.IsEnabled)
+				_lockoutTimer.Start();
+		}
+
+		private void ClearLockoutCountdown(bool focusInput)
+		{
+			bool wasLocked = _lockoutUntilUtc.HasValue;
+			_lockoutUntilUtc = null;
+			_lockoutTimer.Stop();
+			SetInputsLocked(false);
+
+			if (wasLocked)
+			{
+				PasswordInput.Header = string.Empty;
+				if (focusInput && this.AppWindow.IsVisible)
+				{
+					FocusPasswordInput();
+				}
+			}
+		}
+
+		private void LockoutTimer_Tick(object? sender, object e)
+		{
+			if (!IsLockedOut())
+			{
+				ClearLockoutCountdown(focusInput: true);
+				return;
+			}
+
+			UpdateLockoutHeader();
+		}
+
+		private void UpdateLockoutHeader()
+		{
+			if (!_lockoutUntilUtc.HasValue)
+				return;
+
+			TimeSpan remaining = _lockoutUntilUtc.Value - DateTime.UtcNow;
+			if (remaining < TimeSpan.Zero)
+				remaining = TimeSpan.Zero;
+
+			PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
+			{
+				Text = LocalizationManager.F("Prompt.LockedOutCountdown", "Too many attempts. Try again in {0}.", FormatCountdown(remaining)),
+				Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red),
+				TextWrapping = TextWrapping.Wrap
+			};
+		}
+
+		private static string FormatCountdown(TimeSpan remaining)
+		{
+			if (remaining.TotalHours >= 1)
+				return $"{(int)remaining.TotalHours}:{remaining.Minutes:D2}:{remaining.Seconds:D2}";
+
+			return $"{(int)remaining.TotalMinutes:D2}:{remaining.Seconds:D2}";
 		}
 
 		private (string? FileName, string WorkingDirectory) ResolveLaunchTarget()
