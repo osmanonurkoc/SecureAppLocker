@@ -17,7 +17,7 @@
     <Nullable>enable</Nullable>
     <ApplicationIcon>icon.ico</ApplicationIcon>
 
-    <!-- Metadata & Copyright Bilgileri -->
+    <!-- Metadata & Copyright Information -->
     <Company>Osman Onur Koç</Company>
     <Product>SecureAppLocker UI</Product>
     <AssemblyTitle>SecureAppLocker Password Prompt UI</AssemblyTitle>
@@ -26,10 +26,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- İKON KOPYALAMA EMRİ EKLENDİ -->
     <Content Include="Assets\logo.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <None Include="..\Languages\*.json" Link="Languages\%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
   </ItemGroup>
 
   <ItemGroup>

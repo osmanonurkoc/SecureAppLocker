@@ -8,6 +8,7 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
+using SecureAppLocker.Core;
 using WinRT.Interop;
 
 namespace SecureAppLocker.UI
@@ -16,6 +17,7 @@ namespace SecureAppLocker.UI
 	{
 		private string _appKey = string.Empty;
 		private string _targetPath = string.Empty;
+		private string _displayName = string.Empty;
 		
 		private bool _isTrustedRun = false;
 		private bool _isElevated = false;
@@ -79,6 +81,7 @@ namespace SecureAppLocker.UI
 			this.SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
 			CustomizeWindowStructure();
 			this.Closed += MainWindow_Closed;
+			ApplyLocalization();
 
 			ParseCommandLineArguments();
 		}
@@ -117,15 +120,9 @@ namespace SecureAppLocker.UI
 
 			_appKey = appKey;
 			_targetPath = targetPath;
-			
-			if (_isTrustedRun && _isElevated)
-			{
-				AppPathText.Text = $"🛡️ [Elevated] {displayName}";
-			}
-			else
-			{
-				AppPathText.Text = displayName;
-			}
+			_displayName = displayName;
+
+			UpdateAppPathText();
 			
 			PasswordInput.IsEnabled = true;
 			RunAsAdminCheckBox.IsEnabled = true;
@@ -136,6 +133,33 @@ namespace SecureAppLocker.UI
 
 			ExtractAndDisplayIcon(targetPath);
 			_ = RefreshUiSettingsAsync(sessionId);
+		}
+
+		private void UpdateAppPathText()
+		{
+			if (string.IsNullOrEmpty(_displayName))
+				return;
+
+			if (_isTrustedRun && _isElevated)
+			{
+				AppPathText.Text = LocalizationManager.F("Prompt.ElevatedTarget", "🛡️ [Elevated] {0}", _displayName);
+			}
+			else
+			{
+				AppPathText.Text = _displayName;
+			}
+		}
+
+		private void ApplyLocalization()
+		{
+			this.Title = LocalizationManager.T("Prompt.WindowTitle", "Windows Security");
+			PromptTitleText.Text = LocalizationManager.T("Prompt.Title", "First, verify the master password.");
+			PasswordLabelText.Text = LocalizationManager.T("Prompt.PasswordLabel", "Password");
+			PasswordInput.PlaceholderText = LocalizationManager.T("Prompt.PasswordPlaceholder", "Enter master password");
+			RunAsAdminCheckBox.Content = LocalizationManager.T("Prompt.RunAsAdmin", "Run as Administrator");
+			SubmitButton.Content = LocalizationManager.T("Common.OK", "OK");
+			CancelButton.Content = LocalizationManager.T("Common.Cancel", "Cancel");
+			UpdateAppPathText();
 		}
 
 		private async void ExtractAndDisplayIcon(string targetPath)
@@ -330,7 +354,33 @@ namespace SecureAppLocker.UI
 			if (sessionId != _promptSessionId || !_isPromptActive)
 				return;
 
-			_autoUnlockOnMatch = string.Equals(response, "AUTO_UNLOCK=1", StringComparison.OrdinalIgnoreCase);
+			bool autoUnlock = false;
+			string langCode = LocalizationManager.DefaultLanguageCode;
+
+			if (!string.IsNullOrWhiteSpace(response))
+			{
+				foreach (string part in response.Split(';', StringSplitOptions.RemoveEmptyEntries))
+				{
+					int eq = part.IndexOf('=');
+					if (eq <= 0) continue;
+
+					string key = part.Substring(0, eq).Trim();
+					string val = part.Substring(eq + 1).Trim();
+
+					if (key.Equals("AUTO_UNLOCK", StringComparison.OrdinalIgnoreCase))
+					{
+						autoUnlock = val == "1";
+					}
+					else if (key.Equals("LANG", StringComparison.OrdinalIgnoreCase))
+					{
+						langCode = val;
+					}
+				}
+			}
+
+			_autoUnlockOnMatch = autoUnlock;
+			LocalizationManager.LoadLanguage(langCode);
+			ApplyLocalization();
 
 			if (_autoUnlockOnMatch && !_isVerifying && !string.IsNullOrEmpty(PasswordInput.Password))
 			{
@@ -468,7 +518,7 @@ namespace SecureAppLocker.UI
 			_isVerifying = true;
 			PasswordInput.IsEnabled = false;
 			RunAsAdminCheckBox.IsEnabled = false;
-			PasswordInput.Header = "Verifying...";
+			PasswordInput.Header = LocalizationManager.T("Prompt.Verifying", "Verifying...");
 
 			string command = _isTrustedRun
 				? $"TRUSTED_RUN|{_targetPath}|{enteredPassword}"
@@ -493,15 +543,22 @@ namespace SecureAppLocker.UI
 			else if (response == "INVALID" || response == "FAIL")
 			{
 				PasswordInput.Password = string.Empty;
-				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Incorrect password.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
+				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
+				{
+					Text = LocalizationManager.T("Prompt.IncorrectPassword", "Incorrect password."),
+					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red)
+				};
 				_isVerifying = false;
 				FocusPasswordInput();
 			}
 			else
 			{
-				// Covers TimeoutException, IOException, or completely null responses
 				PasswordInput.Password = string.Empty;
-				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Error contacting Service.", Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) };
+				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
+				{
+					Text = LocalizationManager.T("Prompt.ErrorContactingService", "Error contacting Service."),
+					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red)
+				};
 				_isVerifying = false;
 				FocusPasswordInput();
 			}

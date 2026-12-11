@@ -853,7 +853,9 @@ namespace SecureAppLocker.Service
 								{
 									if (pipeServer.IsConnected)
 									{
-										await writer.WriteLineAsync($"AUTO_UNLOCK={(_appConfig.AutoUnlockOnMatch ? "1" : "0")}");
+										var currentConfig = _appConfig;
+										string langCode = LocalizationManager.NormalizeCode(currentConfig.Language);
+										await writer.WriteLineAsync($"AUTO_UNLOCK={(currentConfig.AutoUnlockOnMatch ? "1" : "0")};LANG={langCode}");
 									}
 									return;
 								}

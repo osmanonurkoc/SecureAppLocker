@@ -15,7 +15,7 @@
 
 		<!-- Main Content Area -->
 		<StackPanel Grid.Row="0" Margin="24,24,24,0" Spacing="16">
-			<TextBlock Text="First, verify the master password." 
+			<TextBlock x:Name="PromptTitleText" Text="First, verify the master password." 
                        Style="{ThemeResource TitleTextBlockStyle}" 
                        FontSize="20" FontWeight="SemiBold"/>
 
@@ -39,7 +39,7 @@
 				<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
 					<TextBlock x:Name="AppPathText" Text="SecureAppLocker\target.exe" 
                                Style="{ThemeResource BodyTextBlockStyle}"/>
-					<TextBlock Text="Password" 
+					<TextBlock x:Name="PasswordLabelText" Text="Password" 
                                Style="{ThemeResource CaptionTextBlockStyle}"/>
 					<PasswordBox x:Name="PasswordInput" 
                                  PlaceholderText="Enter master password" 

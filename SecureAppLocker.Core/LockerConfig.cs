@@ -50,6 +50,7 @@ namespace SecureAppLocker.Core
         public bool IsActive { get; set; } = true;
         public bool EnableLogging { get; set; } = true;
         public bool AutoUnlockOnMatch { get; set; } = false;
+        public string Language { get; set; } = "en";
         public DateTime? PausedUntilUtc { get; set; } = null;
         public List<UsbKeyRule> UsbKeys { get; set; } = new List<UsbKeyRule>();
     }

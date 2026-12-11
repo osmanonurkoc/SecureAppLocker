@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using SecureAppLocker.Core;
 
 namespace SecureAppLocker.Manager
 {
@@ -44,7 +45,7 @@ namespace SecureAppLocker.Manager
                     {
                         Success = false,
                         CurrentVersion = normalizedCurrentText,
-                        ErrorMessage = $"Could not check for updates (HTTP {(int)response.StatusCode})."
+                        ErrorMessage = LocalizationManager.F("Update.HttpError", "Could not check for updates (HTTP {0}).", (int)response.StatusCode)
                     };
                 }
 
@@ -68,7 +69,7 @@ namespace SecureAppLocker.Manager
                     {
                         Success = false,
                         CurrentVersion = normalizedCurrentText,
-                        ErrorMessage = "Failed to parse version information from GitHub."
+                        ErrorMessage = LocalizationManager.T("Update.ParseError", "Failed to parse version information from GitHub.")
                     };
                 }
 
@@ -87,7 +88,7 @@ namespace SecureAppLocker.Manager
                 {
                     Success = false,
                     CurrentVersion = normalizedCurrentText,
-                    ErrorMessage = "Update check timed out."
+                    ErrorMessage = LocalizationManager.T("Update.TimeoutError", "Update check timed out.")
                 };
             }
             catch (Exception)
@@ -96,7 +97,7 @@ namespace SecureAppLocker.Manager
                 {
                     Success = false,
                     CurrentVersion = normalizedCurrentText,
-                    ErrorMessage = "Unable to reach GitHub. Check your internet connection."
+                    ErrorMessage = LocalizationManager.T("Update.NetworkError", "Unable to reach GitHub. Check your internet connection.")
                 };
             }
         }

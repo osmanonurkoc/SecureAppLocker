@@ -24,6 +24,9 @@ namespace SecureAppLocker.Manager
         private readonly DispatcherTimer _pauseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private string? _latestReleaseUrl;
         private bool _isCheckingUpdates;
+        private UpdateCheckResult? _lastUpdateResult;
+        private bool _isPopulatingLanguages;
+        private string _currentPageTag = "Apps";
         public ObservableCollection<AppLockRule> AppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AppLockRule> SystemAppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AuditLogEntry> AuditLogs { get; set; } = new ObservableCollection<AuditLogEntry>();
@@ -58,6 +61,7 @@ namespace SecureAppLocker.Manager
         public MainWindow()
         {
             this.InitializeComponent();
+            Loc.RegisterRoot(this.Content);
 
             // Taskbar Icon Injection
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -72,10 +76,14 @@ namespace SecureAppLocker.Manager
             CustomizeWindowStructure();
 
             _pauseTimer.Tick += PauseTimer_Tick;
+            LocalizationManager.LanguageChanged += OnLanguageChanged;
             this.Closed += (s, e) => { _pauseTimer.Stop(); Environment.Exit(0); };
 
             LoadConfiguration();
+            this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
+            UpdatePageTitle();
             LoadAboutInfo();
+            RefreshUpdateStatusText();
 
             if (this.Content is FrameworkElement rootElement)
             {
@@ -92,17 +100,17 @@ namespace SecureAppLocker.Manager
 
             while (true)
             {
-                var passwordBox = new PasswordBox { PlaceholderText = "Enter Master Password" };
+                var passwordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Auth.PasswordPlaceholder", "Enter Master Password") };
                 var errorTextBlock = new TextBlock { Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
                 var stackPanel = new StackPanel { Children = { passwordBox, errorTextBlock } };
 
                 var dialog = new ContentDialog
                 {
-                    Title = "Authentication Required",
+                    Title = LocalizationManager.T("Auth.Title", "Authentication Required"),
                     Content = stackPanel,
-                    PrimaryButtonText = "Login",
-                    SecondaryButtonText = "Recover",
-                    CloseButtonText = "Cancel",
+                    PrimaryButtonText = LocalizationManager.T("Auth.Login", "Login"),
+                    SecondaryButtonText = LocalizationManager.T("Auth.Recover", "Recover"),
+                    CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = this.Content.XamlRoot
                 };
@@ -120,7 +128,7 @@ namespace SecureAppLocker.Manager
                         {
                             args.Cancel = true;
                             passwordBox.Password = string.Empty;
-                            errorTextBlock.Text = "Invalid master password. Please try again.";
+                            errorTextBlock.Text = LocalizationManager.T("Auth.InvalidPassword", "Invalid master password. Please try again.");
                             errorTextBlock.Visibility = Visibility.Visible;
                         }
                     }
@@ -154,18 +162,18 @@ namespace SecureAppLocker.Manager
 
         private async Task<bool> ShowRecoveryDialogAsync()
         {
-            var recoveryCodeBox = new TextBox { PlaceholderText = "Enter Recovery Key (SAL-XXXX...)", Margin = new Thickness(0, 0, 0, 8) };
-            var newPasswordBox = new PasswordBox { PlaceholderText = "Enter New Master Password", Margin = new Thickness(0, 0, 0, 8) };
-            var confirmPasswordBox = new PasswordBox { PlaceholderText = "Confirm New Master Password" };
+            var recoveryCodeBox = new TextBox { PlaceholderText = LocalizationManager.T("Recovery.KeyPlaceholder", "Enter Recovery Key (SAL-XXXX...)"), Margin = new Thickness(0, 0, 0, 8) };
+            var newPasswordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Recovery.NewPasswordPlaceholder", "Enter New Master Password"), Margin = new Thickness(0, 0, 0, 8) };
+            var confirmPasswordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Recovery.ConfirmPasswordPlaceholder", "Confirm New Master Password") };
             var errorTextBlock = new TextBlock { Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
             var stackPanel = new StackPanel { Children = { recoveryCodeBox, newPasswordBox, confirmPasswordBox, errorTextBlock } };
 
             var dialog = new ContentDialog
             {
-                Title = "Offline Master Password Recovery",
+                Title = LocalizationManager.T("Recovery.Title", "Offline Master Password Recovery"),
                 Content = stackPanel,
-                PrimaryButtonText = "Reset Password",
-                CloseButtonText = "Back to Login",
+                PrimaryButtonText = LocalizationManager.T("Recovery.ResetButton", "Reset Password"),
+                CloseButtonText = LocalizationManager.T("Recovery.BackToLogin", "Back to Login"),
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = this.Content.XamlRoot
             };
@@ -180,7 +188,7 @@ namespace SecureAppLocker.Manager
 
                     if (string.IsNullOrEmpty(_config.EncryptedRecoveryCode))
                     {
-                        errorTextBlock.Text = "No recovery key was ever generated.";
+                        errorTextBlock.Text = LocalizationManager.T("Recovery.NoKeyGenerated", "No recovery key was ever generated.");
                         errorTextBlock.Visibility = Visibility.Visible;
                         deferral.Complete();
                         return;
@@ -188,7 +196,7 @@ namespace SecureAppLocker.Manager
 
                     if (!VerifyDPAPIPassword(recoveryCodeBox.Text.Trim(), _config.EncryptedRecoveryCode))
                     {
-                        errorTextBlock.Text = "Invalid recovery key. Please check and try again.";
+                        errorTextBlock.Text = LocalizationManager.T("Recovery.InvalidKey", "Invalid recovery key. Please check and try again.");
                         errorTextBlock.Visibility = Visibility.Visible;
                         deferral.Complete();
                         return;
@@ -196,7 +204,7 @@ namespace SecureAppLocker.Manager
 
                     if (string.IsNullOrEmpty(newPasswordBox.Password) || newPasswordBox.Password != confirmPasswordBox.Password)
                     {
-                        errorTextBlock.Text = "New passwords do not match or are empty.";
+                        errorTextBlock.Text = LocalizationManager.T("Recovery.PasswordMismatch", "New passwords do not match or are empty.");
                         errorTextBlock.Visibility = Visibility.Visible;
                         deferral.Complete();
                         return;
@@ -209,6 +217,7 @@ namespace SecureAppLocker.Manager
                     tempConfig.IsActive = _config.IsActive;
                     tempConfig.EnableLogging = _config.EnableLogging;
                     tempConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
+                    tempConfig.Language = _config.Language;
                     tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -224,7 +233,7 @@ namespace SecureAppLocker.Manager
                     }
                     else
                     {
-                        errorTextBlock.Text = "Failed to save configuration via IPC.";
+                        errorTextBlock.Text = LocalizationManager.T("Common.SaveIpcFailed", "Failed to save configuration via IPC.");
                         errorTextBlock.Visibility = Visibility.Visible;
                     }
                     deferral.Complete();
@@ -234,7 +243,7 @@ namespace SecureAppLocker.Manager
             await dialog.ShowAsync();
             if (isRecovered)
             {
-                ShowSuccess("Master Password reset successfully via Recovery Key.");
+                ShowSuccess(LocalizationManager.T("Recovery.Success", "Master Password reset successfully via Recovery Key."));
             }
             return isRecovered;
         }
@@ -279,6 +288,8 @@ namespace SecureAppLocker.Manager
         private void LoadConfiguration()
         {
             _config = ConfigManager.LoadConfig();
+            LocalizationManager.LoadLanguage(_config.Language);
+            PopulateLanguagesComboBox();
 
             if (DeactivateSwitch != null)
             {
@@ -356,7 +367,7 @@ namespace SecureAppLocker.Manager
             if (isDefaultPassword)
             {
                 OldPasswordBox.Visibility = Visibility.Collapsed;
-                ShowInfo("First time setup: Please set a new Master Password.");
+                ShowInfo(LocalizationManager.T("Password.FirstTimeSetup", "First time setup: Please set a new Master Password."));
             }
             else
             {
@@ -435,15 +446,13 @@ namespace SecureAppLocker.Manager
             catch { }
         }
 
-        // NEW: Handles the "Clear All" button click
         private void ClearAuditLogs_Click(object sender, RoutedEventArgs e)
         {
             AuditLogs.Clear();
             SaveAuditLogs();
-            ShowInfo("All audit logs cleared successfully.");
+            ShowInfo(LocalizationManager.T("Audit.Cleared", "All audit logs cleared successfully."));
         }
 
-        // NEW: Handles individual "Ignore" button clicks
         private void IgnoreLog_Click(object sender, RoutedEventArgs e)
         {
             if (sender is Button btn && btn.Tag is AuditLogEntry logEntry)
@@ -464,10 +473,10 @@ namespace SecureAppLocker.Manager
                 };
 
                 var stackPanel = new StackPanel { Spacing = 8 };
-                stackPanel.Children.Add(new TextBlock { Text = "Parent Process Name (Supports * wildcard):", FontWeight = FontWeights.SemiBold });
+                stackPanel.Children.Add(new TextBlock { Text = LocalizationManager.T("Audit.TrustParentLabel", "Parent Process Name (Supports * wildcard):"), FontWeight = FontWeights.SemiBold });
                 stackPanel.Children.Add(new TextBlock 
                 { 
-                    Text = "You can use the '*' wildcard to trust changing version numbers (e.g., 'VSCodeUserSetup-*.tmp').", 
+                    Text = LocalizationManager.T("Audit.TrustParentHint", "You can use the '*' wildcard to trust changing version numbers (e.g., 'VSCodeUserSetup-*.tmp')."), 
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
                     FontSize = 12
@@ -476,10 +485,10 @@ namespace SecureAppLocker.Manager
 
                 var dialog = new ContentDialog
                 {
-                    Title = "Trust Parent Process",
+                    Title = LocalizationManager.T("Audit.TrustParentTitle", "Trust Parent Process"),
                     Content = stackPanel,
-                    PrimaryButtonText = "Trust Parent",
-                    CloseButtonText = "Cancel",
+                    PrimaryButtonText = LocalizationManager.T("Audit.TrustParent", "Trust Parent"),
+                    CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = this.Content.XamlRoot
                 };
@@ -500,11 +509,11 @@ namespace SecureAppLocker.Manager
                         }
                         SaveAuditLogs();
 
-                        await SaveConfigAndNotifyAsync($"'{editedParent}' added to trusted parents.");
+                        await SaveConfigAndNotifyAsync(LocalizationManager.F("Audit.ParentAdded", "'{0}' added to trusted parents.", editedParent));
                     }
                     else if (_config.TrustedParents.Contains(editedParent, StringComparer.OrdinalIgnoreCase))
                     {
-                        ShowInfo($"'{editedParent}' is already trusted.");
+                        ShowInfo(LocalizationManager.F("Audit.ParentAlreadyTrusted", "'{0}' is already trusted.", editedParent));
                     }
                 }
             }
@@ -526,7 +535,7 @@ namespace SecureAppLocker.Manager
                     TrustedParentsList.Remove(uiItem);
                 }
 
-                await SaveConfigAndNotifyAsync($"'{parentProcess}' removed from trusted parents.");
+                await SaveConfigAndNotifyAsync(LocalizationManager.F("Audit.ParentRemoved", "'{0}' removed from trusted parents.", parentProcess));
             }
         }
 
@@ -549,25 +558,25 @@ namespace SecureAppLocker.Manager
                 };
 
                 var stackPanel = new StackPanel { Spacing = 8 };
-                stackPanel.Children.Add(new TextBlock { Text = "Parent Process (Supports * wildcard):", FontWeight = FontWeights.SemiBold });
+                stackPanel.Children.Add(new TextBlock { Text = LocalizationManager.T("Audit.ParentProcessLabel", "Parent Process (Supports * wildcard):"), FontWeight = FontWeights.SemiBold });
                 stackPanel.Children.Add(parentTextBox);
                 
-                stackPanel.Children.Add(new TextBlock { Text = "Command Snippet:", FontWeight = FontWeights.SemiBold });
+                stackPanel.Children.Add(new TextBlock { Text = LocalizationManager.T("Audit.CommandSnippetLabel", "Command Snippet:"), FontWeight = FontWeights.SemiBold });
                 stackPanel.Children.Add(new TextBlock
                 {
-                    Text = "Dynamic parameters like random session IDs or pipe names change on every launch. Please trim the command snippet below to a static, unique keyword (e.g. 'xdm-app-host.exe') so it can match future executions.",
-                                        TextWrapping = TextWrapping.Wrap,
-                                        Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
-                                        FontSize = 12
+                    Text = LocalizationManager.T("Audit.TrustCommandHint", "Dynamic parameters like random session IDs or pipe names change on every launch. Please trim the command snippet below to a static, unique keyword (e.g. 'xdm-app-host.exe') so it can match future executions."),
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
+                    FontSize = 12
                 });
                 stackPanel.Children.Add(textBox);
 
                 var dialog = new ContentDialog
                 {
-                    Title = "Trust Command Snippet",
+                    Title = LocalizationManager.T("Audit.TrustCommandTitle", "Trust Command Snippet"),
                     Content = stackPanel,
-                    PrimaryButtonText = "Trust Snippet",
-                    CloseButtonText = "Cancel",
+                    PrimaryButtonText = LocalizationManager.T("Audit.TrustSnippetButton", "Trust Snippet"),
+                    CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = this.Content.XamlRoot
                 };
@@ -594,11 +603,11 @@ namespace SecureAppLocker.Manager
                             }
                             SaveAuditLogs();
 
-                            await SaveConfigAndNotifyAsync("Command rule added to trusted list.");
+                            await SaveConfigAndNotifyAsync(LocalizationManager.T("Audit.CommandAdded", "Command rule added to trusted list."));
                         }
                         else
                         {
-                            ShowInfo("This command rule is already trusted.");
+                            ShowInfo(LocalizationManager.T("Audit.CommandAlreadyTrusted", "This command rule is already trusted."));
                         }
                     }
                 }
@@ -624,25 +633,25 @@ namespace SecureAppLocker.Manager
                 };
 
                 var stackPanel = new StackPanel { Spacing = 8 };
-                stackPanel.Children.Add(new TextBlock { Text = "Parent Process (Supports * wildcard):", FontWeight = FontWeights.SemiBold });
+                stackPanel.Children.Add(new TextBlock { Text = LocalizationManager.T("Audit.ParentProcessLabel", "Parent Process (Supports * wildcard):"), FontWeight = FontWeights.SemiBold });
                 stackPanel.Children.Add(parentTextBox);
                 
-                stackPanel.Children.Add(new TextBlock { Text = "Command Snippet:", FontWeight = FontWeights.SemiBold });
+                stackPanel.Children.Add(new TextBlock { Text = LocalizationManager.T("Audit.CommandSnippetLabel", "Command Snippet:"), FontWeight = FontWeights.SemiBold });
                 stackPanel.Children.Add(new TextBlock 
                 { 
-                    Text = "Edit the command snippet. Keep only the static, unique keywords to match future executions.", 
+                    Text = LocalizationManager.T("Audit.EditCommandHint", "Edit the command snippet. Keep only the static, unique keywords to match future executions."), 
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
-                                        FontSize = 12
+                    FontSize = 12
                 });
                 stackPanel.Children.Add(textBox);
 
                 var dialog = new ContentDialog
                 {
-                    Title = "Edit Trusted Rule",
+                    Title = LocalizationManager.T("Audit.EditCommandTitle", "Edit Trusted Rule"),
                     Content = stackPanel,
-                    PrimaryButtonText = "Save Changes",
-                    CloseButtonText = "Cancel",
+                    PrimaryButtonText = LocalizationManager.T("Common.SaveChanges", "Save Changes"),
+                    CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = this.Content.XamlRoot
                 };
@@ -669,7 +678,7 @@ namespace SecureAppLocker.Manager
                             TrustedCommandsList[index] = new TrustedCommandRule { ParentProcess = newParent, CommandSnippet = newSnippet };
                         }
 
-                        await SaveConfigAndNotifyAsync("Command rule updated successfully.");
+                        await SaveConfigAndNotifyAsync(LocalizationManager.T("Audit.CommandUpdated", "Command rule updated successfully."));
                         LoadAuditLogs();
                     }
                 }
@@ -692,14 +701,14 @@ namespace SecureAppLocker.Manager
                     TrustedCommandsList.Remove(uiItem);
                 }
 
-                await SaveConfigAndNotifyAsync("Command rule removed from trusted list.");
+                await SaveConfigAndNotifyAsync(LocalizationManager.T("Audit.CommandRemoved", "Command rule removed from trusted list."));
             }
         }
         
         private void RefreshAuditLogs_Click(object sender, RoutedEventArgs e)
         {
             LoadAuditLogs();
-            ShowInfo("Audit logs refreshed.");
+            ShowInfo(LocalizationManager.T("Audit.Refreshed", "Audit logs refreshed."));
         }
 
         private void MainNavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -713,45 +722,164 @@ namespace SecureAppLocker.Manager
             PasswordPage.Visibility = Visibility.Collapsed;
             BackupLogsPage.Visibility = Visibility.Collapsed;
             AuditPage.Visibility = Visibility.Collapsed;
+            LanguagePage.Visibility = Visibility.Collapsed;
             AboutPage.Visibility = Visibility.Collapsed;
 
             StatusInfoBar.IsOpen = false;
 
-            switch (selectedItem.Tag?.ToString())
+            _currentPageTag = selectedItem.Tag?.ToString() ?? "Apps";
+            UpdatePageTitle();
+
+            switch (_currentPageTag)
             {
                 case "Apps":
-                    PageTitleText.Text = "Apps";
                     AppsPage.Visibility = Visibility.Visible;
                     break;
                 case "Protection":
-                    PageTitleText.Text = "Protection";
                     ProtectionPage.Visibility = Visibility.Visible;
                     break;
                 case "UsbKeys":
-                    PageTitleText.Text = "USB Keys";
                     UsbKeysPage.Visibility = Visibility.Visible;
                     RefreshUsbStatusAsync();
                     break;
                 case "Password":
-                    PageTitleText.Text = "Password";
                     PasswordPage.Visibility = Visibility.Visible;
                     break;
                 case "BackupLogs":
-                    PageTitleText.Text = "Backup & Logs";
                     BackupLogsPage.Visibility = Visibility.Visible;
                     break;
                 case "Audit":
-                    PageTitleText.Text = "Audit Logs";
                     LoadAuditLogs();
                     AuditPage.Visibility = Visibility.Visible;
                     break;
+                case "Language":
+                    PopulateLanguagesComboBox();
+                    LanguagePage.Visibility = Visibility.Visible;
+                    break;
                 case "About":
-                    PageTitleText.Text = "About";
                     AboutPage.Visibility = Visibility.Visible;
                     break;
             }
 
             ContentScrollViewer?.ChangeView(null, 0, null, true);
+        }
+
+        private void UpdatePageTitle()
+        {
+            if (PageTitleText == null) return;
+
+            PageTitleText.Text = _currentPageTag switch
+            {
+                "Apps" => LocalizationManager.T("Nav.Apps", "Apps"),
+                "Protection" => LocalizationManager.T("Nav.Protection", "Protection"),
+                "UsbKeys" => LocalizationManager.T("Nav.UsbKeys", "USB Keys"),
+                "Password" => LocalizationManager.T("Nav.Password", "Password"),
+                "BackupLogs" => LocalizationManager.T("Nav.BackupLogs", "Backup & Logs"),
+                "Audit" => LocalizationManager.T("Nav.Audit", "Audit Logs"),
+                "Language" => LocalizationManager.T("Nav.Language", "Language"),
+                "About" => LocalizationManager.T("Nav.About", "About"),
+                _ => LocalizationManager.T("Nav.Apps", "Apps")
+            };
+        }
+
+        private void OnLanguageChanged(object? sender, EventArgs e)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
+                UpdatePageTitle();
+                LoadAboutInfo();
+                RefreshUpdateStatusText();
+                UpdatePauseUiState();
+                UpdateLanguageMetaText();
+                RefreshUsbStatusAsync();
+            });
+        }
+
+        private void PopulateLanguagesComboBox()
+        {
+            if (LanguageComboBox == null) return;
+
+            _isPopulatingLanguages = true;
+            try
+            {
+                var languages = LocalizationManager.GetAvailableLanguages();
+                LanguageComboBox.ItemsSource = languages;
+
+                string activeCode = LocalizationManager.CurrentLanguageCode;
+                var selected = languages.FirstOrDefault(l => l.Code.Equals(activeCode, StringComparison.OrdinalIgnoreCase))
+                    ?? languages.FirstOrDefault();
+
+                LanguageComboBox.SelectedItem = selected;
+                UpdateLanguageMetaText();
+            }
+            finally
+            {
+                _isPopulatingLanguages = false;
+            }
+        }
+
+        private void UpdateLanguageMetaText()
+        {
+            if (LanguageMetaText == null) return;
+
+            var current = LocalizationManager.CurrentLanguage;
+            if (current.IsBuiltIn)
+            {
+                LanguageMetaText.Text = LocalizationManager.T("Language.BuiltInMeta", "Built-in English language (default fallback).");
+                return;
+            }
+
+            var parts = new List<string> { current.Code };
+            if (!string.IsNullOrWhiteSpace(current.Author))
+                parts.Add(LocalizationManager.F("Language.MetaAuthor", "Author: {0}", current.Author));
+            if (!string.IsNullOrWhiteSpace(current.Version))
+                parts.Add(LocalizationManager.F("Language.MetaVersion", "Version: {0}", current.Version));
+
+            LanguageMetaText.Text = string.Join("  •  ", parts);
+        }
+
+        private async void LanguageComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isPopulatingLanguages || LanguageComboBox?.SelectedItem is not LanguageInfo selected)
+                return;
+
+            string newCode = LocalizationManager.NormalizeCode(selected.Code);
+            if (newCode.Equals(_config.Language, StringComparison.OrdinalIgnoreCase) &&
+                newCode.Equals(LocalizationManager.CurrentLanguageCode, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _config.Language = newCode;
+            LocalizationManager.LoadLanguage(newCode, forceReload: true);
+            UpdateLanguageMetaText();
+
+            await SaveConfigAndNotifyAsync(LocalizationManager.F("Language.Saved", "Display language changed to {0}.", selected.DisplayName));
+        }
+
+        private void ReloadLanguages_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+            LocalizationManager.LoadLanguage(_config.Language, forceReload: true);
+            PopulateLanguagesComboBox();
+            ShowInfo(LocalizationManager.T("Language.Reloaded", "Language files reloaded."));
+        }
+
+        private void OpenLanguagesFolder_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+            try
+            {
+                string dir = LocalizationManager.EnsureLanguagesDirectory();
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = dir,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                ShowError(LocalizationManager.F("Language.OpenFolderFailed", "Failed to open Languages folder: {0}", ex.Message));
+            }
         }
 
         private static string GetCurrentAppVersion()
@@ -772,7 +900,7 @@ namespace SecureAppLocker.Manager
         {
             if (AboutVersionText != null)
             {
-                AboutVersionText.Text = $"Version {GetCurrentAppVersion()}";
+                AboutVersionText.Text = LocalizationManager.F("About.VersionFormat", "Version {0}", GetCurrentAppVersion());
             }
         }
 
@@ -784,9 +912,9 @@ namespace SecureAppLocker.Manager
 
             if (CopyVersionButton != null)
             {
-                CopyVersionButton.Content = "Copied!";
+                CopyVersionButton.Content = LocalizationManager.T("Common.Copied", "Copied!");
                 await Task.Delay(1500);
-                CopyVersionButton.Content = "Copy version";
+                CopyVersionButton.Content = LocalizationManager.T("About.CopyVersion", "Copy version");
             }
         }
 
@@ -816,7 +944,53 @@ namespace SecureAppLocker.Manager
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to open release page: {ex.Message}");
+                ShowError(LocalizationManager.F("About.OpenReleaseFailed", "Failed to open release page: {0}", ex.Message));
+            }
+        }
+
+        private void RefreshUpdateStatusText()
+        {
+            if (UpdateStatusText == null)
+                return;
+
+            if (_isCheckingUpdates)
+            {
+                UpdateStatusText.Text = LocalizationManager.T("About.CheckingUpdates", "Checking for updates...");
+                UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+                return;
+            }
+
+            if (_lastUpdateResult == null)
+            {
+                UpdateStatusText.Text = LocalizationManager.T("About.UpdateDefault", "Check GitHub for the latest release.");
+                UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+                return;
+            }
+
+            if (_lastUpdateResult.Success)
+            {
+                if (_lastUpdateResult.IsUpdateAvailable)
+                {
+                    UpdateStatusText.Text = LocalizationManager.F(
+                        "About.UpdateAvailable",
+                        "Update available: v{0} (current: v{1}).",
+                        _lastUpdateResult.LatestVersion,
+                        _lastUpdateResult.CurrentVersion);
+                    UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+                }
+                else
+                {
+                    UpdateStatusText.Text = LocalizationManager.F(
+                        "About.UpToDate",
+                        "You're up to date (v{0}).",
+                        _lastUpdateResult.CurrentVersion);
+                    UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+                }
+            }
+            else
+            {
+                UpdateStatusText.Text = _lastUpdateResult.ErrorMessage;
+                UpdateStatusText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
             }
         }
 
@@ -835,11 +1009,7 @@ namespace SecureAppLocker.Manager
                     UpdateProgressRing.IsActive = true;
                     UpdateProgressRing.Visibility = Visibility.Visible;
                 }
-                if (UpdateStatusText != null)
-                {
-                    UpdateStatusText.Text = "Checking for updates...";
-                    UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-                }
+                RefreshUpdateStatusText();
             }
 
             try
@@ -848,36 +1018,23 @@ namespace SecureAppLocker.Manager
 
                 if (result.Success)
                 {
+                    _lastUpdateResult = result;
                     if (result.IsUpdateAvailable)
                     {
                         _latestReleaseUrl = result.ReleaseUrl;
                         if (AboutUpdateBadge != null) AboutUpdateBadge.Visibility = Visibility.Visible;
                         if (DownloadUpdateButton != null) DownloadUpdateButton.Visibility = Visibility.Visible;
-                        if (UpdateStatusText != null)
-                        {
-                            UpdateStatusText.Text = $"Update available: v{result.LatestVersion} (current: v{result.CurrentVersion}).";
-                            UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
-                        }
                     }
                     else
                     {
                         _latestReleaseUrl = null;
                         if (AboutUpdateBadge != null) AboutUpdateBadge.Visibility = Visibility.Collapsed;
                         if (DownloadUpdateButton != null) DownloadUpdateButton.Visibility = Visibility.Collapsed;
-                        if (UpdateStatusText != null)
-                        {
-                            UpdateStatusText.Text = $"You're up to date (v{result.CurrentVersion}).";
-                            UpdateStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-                        }
                     }
                 }
                 else if (!silent)
                 {
-                    if (UpdateStatusText != null)
-                    {
-                        UpdateStatusText.Text = result.ErrorMessage;
-                        UpdateStatusText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
-                    }
+                    _lastUpdateResult = result;
                 }
             }
             finally
@@ -889,6 +1046,7 @@ namespace SecureAppLocker.Manager
                     UpdateProgressRing.IsActive = false;
                     UpdateProgressRing.Visibility = Visibility.Collapsed;
                 }
+                RefreshUpdateStatusText();
             }
         }
 
@@ -937,12 +1095,14 @@ namespace SecureAppLocker.Manager
                 ofn.hwndOwner = hwnd;
                 
                 // Native filters use \0 as separators and must end with \0\0
-                ofn.lpstrFilter = "Executables (*.exe)\0*.exe\0All Files (*.*)\0*.*\0";
+                string exeFilter = LocalizationManager.T("Apps.FileFilterExecutables", "Executables (*.exe)");
+                string allFilter = LocalizationManager.T("Common.FileFilterAll", "All Files (*.*)");
+                ofn.lpstrFilter = $"{exeFilter}\0*.exe\0{allFilter}\0*.*\0";
                 
                 // Pre-allocate buffer for the selected file path (2048 to prevent buffer overflow)
                 ofn.lpstrFile = new string(new char[2048]);
                 ofn.nMaxFile = ofn.lpstrFile.Length;
-                ofn.lpstrTitle = "Select Application to Lock";
+                ofn.lpstrTitle = LocalizationManager.T("Apps.BrowseDialogTitle", "Select Application to Lock");
                 
                 // OFN_EXPLORER (0x00080000) | OFN_FILEMUSTEXIST (0x00001000)
                 ofn.Flags = 0x00081000; 
@@ -997,13 +1157,13 @@ namespace SecureAppLocker.Manager
                     }
                     else
                     {
-                        ShowInfo($"{fileName} is already in the protection list.");
+                        ShowInfo(LocalizationManager.F("Apps.AlreadyInList", "{0} is already in the protection list.", fileName));
                     }
                 }
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to open file picker or read metadata: {ex.Message}");
+                ShowError(LocalizationManager.F("Apps.BrowseFailed", "Failed to open file picker or read metadata: {0}", ex.Message));
             }
         }
 
@@ -1022,7 +1182,7 @@ namespace SecureAppLocker.Manager
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to scan Start Menu applications: {ex.Message}");
+                ShowError(LocalizationManager.F("Apps.StartMenuScanFailed", "Failed to scan Start Menu applications: {0}", ex.Message));
                 return;
             }
             finally
@@ -1032,7 +1192,7 @@ namespace SecureAppLocker.Manager
 
             if (scannedEntries.Count == 0)
             {
-                ShowInfo("No additional Win32 applications were found in the Start Menu.");
+                ShowInfo(LocalizationManager.T("Apps.StartMenuNoneFound", "No additional Win32 applications were found in the Start Menu."));
                 return;
             }
 
@@ -1041,7 +1201,7 @@ namespace SecureAppLocker.Manager
 
             var searchBox = new TextBox
             {
-                PlaceholderText = "Search applications...",
+                PlaceholderText = LocalizationManager.T("Apps.SearchPlaceholder", "Search applications..."),
                 Margin = new Thickness(0, 0, 0, 8)
             };
 
@@ -1064,10 +1224,10 @@ namespace SecureAppLocker.Manager
 
             var dialog = new ContentDialog
             {
-                Title = "Select from Start Menu",
+                Title = LocalizationManager.T("Apps.StartMenuDialogTitle", "Select from Start Menu"),
                 Content = container,
-                PrimaryButtonText = "Add Selected",
-                CloseButtonText = "Cancel",
+                PrimaryButtonText = LocalizationManager.T("Apps.AddSelected", "Add Selected"),
+                CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                 DefaultButton = ContentDialogButton.Primary,
                 IsPrimaryButtonEnabled = false,
                 XamlRoot = this.Content.XamlRoot
@@ -1077,7 +1237,9 @@ namespace SecureAppLocker.Manager
             {
                 int selectedCount = allItems.Count(x => x.IsSelected == true);
                 dialog.IsPrimaryButtonEnabled = selectedCount > 0;
-                dialog.PrimaryButtonText = selectedCount > 0 ? $"Add Selected ({selectedCount})" : "Add Selected";
+                dialog.PrimaryButtonText = selectedCount > 0
+                    ? LocalizationManager.F("Apps.AddSelectedCount", "Add Selected ({0})", selectedCount)
+                    : LocalizationManager.T("Apps.AddSelected", "Add Selected");
             }
 
             foreach (var entry in scannedEntries)
@@ -1113,7 +1275,7 @@ namespace SecureAppLocker.Manager
 
                 if (matchingUtilities.Count > 0)
                 {
-                    visibleItems.Add(StartMenuPickerItem.CreateHeader("Uninstallers & Utilities"));
+                    visibleItems.Add(StartMenuPickerItem.CreateHeader(LocalizationManager.T("Apps.UninstallersHeader", "Uninstallers & Utilities")));
                     foreach (var item in matchingUtilities)
                         visibleItems.Add(item);
                 }
@@ -1140,13 +1302,13 @@ namespace SecureAppLocker.Manager
             if (addedCount > 0)
             {
                 string msg = addedCount == 1
-                ? "1 application added. Click 'Save Configuration' to apply."
-                : $"{addedCount} applications added. Click 'Save Configuration' to apply.";
+                    ? LocalizationManager.T("Apps.AddedSingle", "1 application added. Click 'Save Configuration' to apply.")
+                    : LocalizationManager.F("Apps.AddedMultiple", "{0} applications added. Click 'Save Configuration' to apply.", addedCount);
                 ShowSuccess(msg);
             }
             else if (duplicateCount > 0)
             {
-                ShowInfo("Selected applications are already in the protection list.");
+                ShowInfo(LocalizationManager.T("Apps.SelectedAlreadyInList", "Selected applications are already in the protection list."));
             }
         }
 
@@ -1248,7 +1410,9 @@ namespace SecureAppLocker.Manager
             .Select(g => g.First())
             .ToList();
 
-            await SaveConfigAndNotifyAsync(isEnabled ? "System Hardening Enabled: OS tools are locked." : "System Hardening Disabled.");
+            await SaveConfigAndNotifyAsync(isEnabled
+                ? LocalizationManager.T("Protection.HardeningEnabledMsg", "System Hardening Enabled: OS tools are locked.")
+                : LocalizationManager.T("Protection.HardeningDisabledMsg", "System Hardening Disabled."));
         }
 
         private async void SaveSettings_Click(object sender, RoutedEventArgs e)
@@ -1261,7 +1425,7 @@ namespace SecureAppLocker.Manager
 
             _config.TimeoutMinutes = (int)TimeoutNumberBox.Value;
             _config.PollingIntervalMs = (int)PollingIntervalBox.Value;
-            await SaveConfigAndNotifyAsync("Protection settings saved successfully.");
+            await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.SettingsSaved", "Protection settings saved successfully."));
         }
 
         private async void EnableLoggingSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -1271,7 +1435,9 @@ namespace SecureAppLocker.Manager
             if (_config.EnableLogging != EnableLoggingSwitch.IsOn)
             {
                 _config.EnableLogging = EnableLoggingSwitch.IsOn;
-                await SaveConfigAndNotifyAsync(_config.EnableLogging ? "File Activity Logging enabled." : "File Activity Logging disabled.");
+                await SaveConfigAndNotifyAsync(_config.EnableLogging
+                    ? LocalizationManager.T("BackupLogs.LoggingEnabledMsg", "File Activity Logging enabled.")
+                    : LocalizationManager.T("BackupLogs.LoggingDisabledMsg", "File Activity Logging disabled."));
             }
         }
 
@@ -1286,7 +1452,7 @@ namespace SecureAppLocker.Manager
 
                 if (!System.IO.File.Exists(logPath))
                 {
-                    ShowInfo("Log file has not been created yet.");
+                    ShowInfo(LocalizationManager.T("BackupLogs.LogNotCreated", "Log file has not been created yet."));
                     return;
                 }
 
@@ -1310,7 +1476,7 @@ namespace SecureAppLocker.Manager
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to open log file: {ex.Message}");
+                ShowError(LocalizationManager.F("BackupLogs.OpenLogFailed", "Failed to open log file: {0}", ex.Message));
             }
         }
 
@@ -1322,8 +1488,8 @@ namespace SecureAppLocker.Manager
             {
                 _config.AutoUnlockOnMatch = AutoUnlockSwitch.IsOn;
                 await SaveConfigAndNotifyAsync(_config.AutoUnlockOnMatch
-                    ? "Auto-unlock on password match enabled."
-                    : "Auto-unlock on password match disabled.");
+                    ? LocalizationManager.T("Protection.AutoUnlockEnabledMsg", "Auto-unlock on password match enabled.")
+                    : LocalizationManager.T("Protection.AutoUnlockDisabledMsg", "Auto-unlock on password match disabled."));
             }
         }
 
@@ -1336,12 +1502,15 @@ namespace SecureAppLocker.Manager
 
         private string? ShowSaveJsonDialog(string defaultFileName)
         {
+            string jsonFilter = LocalizationManager.T("BackupLogs.FileFilterJson", "JSON Files (*.json)");
+            string allFilter = LocalizationManager.T("Common.FileFilterAll", "All Files (*.*)");
+
             var ofn = new OpenFileName
             {
                 hwndOwner = WinRT.Interop.WindowNative.GetWindowHandle(this),
-                lpstrFilter = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+                lpstrFilter = $"{jsonFilter}\0*.json\0{allFilter}\0*.*\0",
                 lpstrDefExt = "json",
-                lpstrTitle = "Export Configuration Backup",
+                lpstrTitle = LocalizationManager.T("BackupLogs.ExportDialogTitle", "Export Configuration Backup"),
                 // OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
                 Flags = 0x0008080A
             };
@@ -1360,12 +1529,15 @@ namespace SecureAppLocker.Manager
 
         private string? ShowOpenJsonDialog()
         {
+            string jsonFilter = LocalizationManager.T("BackupLogs.FileFilterJson", "JSON Files (*.json)");
+            string allFilter = LocalizationManager.T("Common.FileFilterAll", "All Files (*.*)");
+
             var ofn = new OpenFileName
             {
                 hwndOwner = WinRT.Interop.WindowNative.GetWindowHandle(this),
-                lpstrFilter = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+                lpstrFilter = $"{jsonFilter}\0*.json\0{allFilter}\0*.*\0",
                 lpstrFile = new string(new char[2048]),
-                lpstrTitle = "Import Configuration Backup",
+                lpstrTitle = LocalizationManager.T("BackupLogs.ImportDialogTitle", "Import Configuration Backup"),
                 // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
                 Flags = 0x00081808
             };
@@ -1402,7 +1574,7 @@ namespace SecureAppLocker.Manager
             var keysSnapshot = _config.UsbKeys.ToList();
             if (keysSnapshot.Count == 0)
             {
-                UsbStatusText.Text = "No USB keys registered.";
+                UsbStatusText.Text = LocalizationManager.T("UsbKeys.StatusNoneRegistered", "No USB keys registered.");
                 UsbStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
                 return;
             }
@@ -1417,12 +1589,12 @@ namespace SecureAppLocker.Manager
             if (match.Item1 != null)
             {
                 string root = System.IO.Path.GetPathRoot(match.Item2) ?? string.Empty;
-                UsbStatusText.Text = $"Connected and active: {match.Item1.Label} ({root.TrimEnd('\\')})";
+                UsbStatusText.Text = LocalizationManager.F("UsbKeys.StatusConnected", "Connected and active: {0} ({1})", match.Item1.Label, root.TrimEnd('\\'));
                 UsbStatusText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
             }
             else
             {
-                UsbStatusText.Text = "Registered USB key not connected.";
+                UsbStatusText.Text = LocalizationManager.T("UsbKeys.StatusNotConnected", "Registered USB key not connected.");
                 UsbStatusText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
             }
         }
@@ -1443,13 +1615,13 @@ namespace SecureAppLocker.Manager
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to scan USB drives: {ex.Message}");
+                ShowError(LocalizationManager.F("UsbKeys.ScanFailed", "Failed to scan USB drives: {0}", ex.Message));
                 return;
             }
 
             if (drives.Count == 0)
             {
-                ShowInfo("No USB storage drives detected. Plug in a USB drive and try again.");
+                ShowInfo(LocalizationManager.T("UsbKeys.NoDrivesDetected", "No USB storage drives detected. Plug in a USB drive and try again."));
                 return;
             }
 
@@ -1463,14 +1635,14 @@ namespace SecureAppLocker.Manager
 
             var labelBox = new TextBox
             {
-                Header = "Key Label",
+                Header = LocalizationManager.T("UsbKeys.KeyLabelHeader", "Key Label"),
                 Text = drives[0].DisplayName,
-                PlaceholderText = "e.g., Main USB Key"
+                PlaceholderText = LocalizationManager.T("UsbKeys.KeyLabelPlaceholder", "e.g., Main USB Key")
             };
 
             var detailsText = new TextBlock
             {
-                Text = $"Volume GUID: {drives[0].VolumeGuid}\nHardware ID: {drives[0].HardwareId}",
+                Text = LocalizationManager.F("UsbKeys.DriveDetailsFormat", "Volume GUID: {0}\nHardware ID: {1}", drives[0].VolumeGuid, drives[0].HardwareId),
                 FontSize = 11,
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 TextWrapping = TextWrapping.Wrap
@@ -1481,7 +1653,7 @@ namespace SecureAppLocker.Manager
                 if (driveCombo.SelectedItem is UsbDriveInfo selected)
                 {
                     labelBox.Text = selected.DisplayName;
-                    detailsText.Text = $"Volume GUID: {selected.VolumeGuid}\nHardware ID: {selected.HardwareId}";
+                    detailsText.Text = LocalizationManager.F("UsbKeys.DriveDetailsFormat", "Volume GUID: {0}\nHardware ID: {1}", selected.VolumeGuid, selected.HardwareId);
                 }
             };
 
@@ -1492,7 +1664,7 @@ namespace SecureAppLocker.Manager
                 {
                     new TextBlock
                     {
-                        Text = "A hidden 256-bit key file (.salkey) will be written to the selected USB drive and bound to its hardware ID and Volume GUID.",
+                        Text = LocalizationManager.T("UsbKeys.RegisterDialogDesc", "A hidden 256-bit key file (.salkey) will be written to the selected USB drive and bound to its hardware ID and Volume GUID."),
                         TextWrapping = TextWrapping.Wrap,
                         FontSize = 12
                     },
@@ -1504,10 +1676,10 @@ namespace SecureAppLocker.Manager
 
             var dialog = new ContentDialog
             {
-                Title = "Register Hardware USB Key",
+                Title = LocalizationManager.T("UsbKeys.RegisterDialogTitle", "Register Hardware USB Key"),
                 Content = stackPanel,
-                PrimaryButtonText = "Register",
-                CloseButtonText = "Cancel",
+                PrimaryButtonText = LocalizationManager.T("UsbKeys.RegisterAction", "Register"),
+                CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = this.Content.XamlRoot
             };
@@ -1528,12 +1700,12 @@ namespace SecureAppLocker.Manager
                 if (UsbKeysListView != null)
                     UsbKeysListView.Visibility = Visibility.Visible;
 
-                await SaveConfigAndNotifyAsync($"USB key '{newRule.Label}' registered.");
+                await SaveConfigAndNotifyAsync(LocalizationManager.F("UsbKeys.RegisteredMsg", "USB key '{0}' registered.", newRule.Label));
                 RefreshUsbStatusAsync();
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to register USB key: {ex.Message}");
+                ShowError(LocalizationManager.F("UsbKeys.RegisterFailed", "Failed to register USB key: {0}", ex.Message));
             }
         }
 
@@ -1548,7 +1720,7 @@ namespace SecureAppLocker.Manager
                     UsbKeysListView.Visibility = UsbKeysList.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
                 await Task.Run(() => UsbKeyHelper.TryRemoveKeyFileFromDrive(keyRule.VolumeGuid));
-                await SaveConfigAndNotifyAsync($"USB key '{keyRule.Label}' revoked.");
+                await SaveConfigAndNotifyAsync(LocalizationManager.F("UsbKeys.RevokedMsg", "USB key '{0}' revoked.", keyRule.Label));
                 RefreshUsbStatusAsync();
             }
         }
@@ -1597,17 +1769,18 @@ namespace SecureAppLocker.Manager
                     TimeoutMinutes = activeConfig.TimeoutMinutes,
                     PollingIntervalMs = activeConfig.PollingIntervalMs,
                     EnableLogging = activeConfig.EnableLogging,
-                    AutoUnlockOnMatch = activeConfig.AutoUnlockOnMatch
+                    AutoUnlockOnMatch = activeConfig.AutoUnlockOnMatch,
+                    Language = activeConfig.Language
                 };
 
                 string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
                 System.IO.File.WriteAllText(filePath, json, System.Text.Encoding.UTF8);
 
-                ShowSuccess($"Configuration exported to {System.IO.Path.GetFileName(filePath)}.");
+                ShowSuccess(LocalizationManager.F("BackupLogs.ExportSuccess", "Configuration exported to {0}.", System.IO.Path.GetFileName(filePath)));
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to export configuration: {ex.Message}");
+                ShowError(LocalizationManager.F("BackupLogs.ExportFailed", "Failed to export configuration: {0}", ex.Message));
             }
         }
 
@@ -1624,14 +1797,14 @@ namespace SecureAppLocker.Manager
                 string json = System.IO.File.ReadAllText(filePath, System.Text.Encoding.UTF8);
                 if (!TryValidateBackupJson(json))
                 {
-                    ShowError("The selected file is not a valid SecureAppLocker backup.");
+                    ShowError(LocalizationManager.T("BackupLogs.InvalidBackup", "The selected file is not a valid SecureAppLocker backup."));
                     return;
                 }
 
                 var backup = System.Text.Json.JsonSerializer.Deserialize<ConfigBackup>(json, BackupJsonOptions);
                 if (backup == null)
                 {
-                    ShowError("Failed to parse the selected backup file.");
+                    ShowError(LocalizationManager.T("BackupLogs.ParseBackupFailed", "Failed to parse the selected backup file."));
                     return;
                 }
 
@@ -1683,25 +1856,36 @@ namespace SecureAppLocker.Manager
                 int timeoutMinutes = Math.Clamp(backup.TimeoutMinutes, 0, 1440);
                 int pollingIntervalMs = Math.Clamp(backup.PollingIntervalMs, 50, 2000);
 
+                string hardeningStateText = backup.SystemHardeningEnabled
+                    ? LocalizationManager.T("Common.Enabled", "Enabled")
+                    : LocalizationManager.T("Common.Disabled", "Disabled");
+
+                string unlockModeDisplay = unlockMode == "Global"
+                    ? LocalizationManager.T("Protection.UnlockModeGlobal", "Global (Unlock All)")
+                    : LocalizationManager.T("Protection.UnlockModeAppSpecific", "App Specific");
+
                 var summaryText = new TextBlock
                 {
-                    Text =
-                        $"Protected Apps: {importedApps.Count}\n" +
-                        $"System Hardening: {(backup.SystemHardeningEnabled ? "Enabled" : "Disabled")}\n" +
-                        $"Trusted Parents: {importedParents.Count}\n" +
-                        $"Trusted Commands: {importedCommands.Count}\n" +
-                        $"Unlock Mode: {unlockMode} ({timeoutMinutes} min, {pollingIntervalMs} ms)\n\n" +
-                        "Merge adds missing rules while keeping your current settings. Replace All overwrites your current rules and settings. Your master password and recovery key are never modified.",
+                    Text = LocalizationManager.F(
+                        "BackupLogs.ImportSummaryFormat",
+                        "Protected Apps: {0}\nSystem Hardening: {1}\nTrusted Parents: {2}\nTrusted Commands: {3}\nUnlock Mode: {4} ({5} min, {6} ms)\n\nMerge adds missing rules while keeping your current settings. Replace All overwrites your current rules and settings. Your master password and recovery key are never modified.",
+                        importedApps.Count,
+                        hardeningStateText,
+                        importedParents.Count,
+                        importedCommands.Count,
+                        unlockModeDisplay,
+                        timeoutMinutes,
+                        pollingIntervalMs),
                     TextWrapping = TextWrapping.Wrap
                 };
 
                 var dialog = new ContentDialog
                 {
-                    Title = "Import Configuration Backup",
+                    Title = LocalizationManager.T("BackupLogs.ImportDialogTitle", "Import Configuration Backup"),
                     Content = summaryText,
-                    PrimaryButtonText = "Merge",
-                    SecondaryButtonText = "Replace All",
-                    CloseButtonText = "Cancel",
+                    PrimaryButtonText = LocalizationManager.T("BackupLogs.MergeAction", "Merge"),
+                    SecondaryButtonText = LocalizationManager.T("BackupLogs.ReplaceAllAction", "Replace All"),
+                    CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = this.Content.XamlRoot
                 };
@@ -1759,6 +1943,7 @@ namespace SecureAppLocker.Manager
                     freshConfig.PollingIntervalMs = pollingIntervalMs;
                     freshConfig.EnableLogging = backup.EnableLogging;
                     freshConfig.AutoUnlockOnMatch = backup.AutoUnlockOnMatch;
+                    freshConfig.Language = LocalizationManager.NormalizeCode(backup.Language);
                 }
                 else
                 {
@@ -1781,18 +1966,18 @@ namespace SecureAppLocker.Manager
                 bool success = await ConfigManager.SaveConfigViaIPCAsync(freshConfig);
                 if (!success)
                 {
-                    ShowError("Failed to save imported configuration via IPC.");
+                    ShowError(LocalizationManager.T("BackupLogs.ImportSaveFailed", "Failed to save imported configuration via IPC."));
                     return;
                 }
 
                 LoadConfiguration();
                 ShowSuccess(result == ContentDialogResult.Secondary
-                    ? "Configuration restored from backup."
-                    : "Backup rules merged into current configuration.");
+                    ? LocalizationManager.T("BackupLogs.ImportRestored", "Configuration restored from backup.")
+                    : LocalizationManager.T("BackupLogs.ImportMerged", "Backup rules merged into current configuration."));
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to import configuration: {ex.Message}");
+                ShowError(LocalizationManager.F("BackupLogs.ImportFailed", "Failed to import configuration: {0}", ex.Message));
             }
         }
 
@@ -1821,26 +2006,26 @@ namespace SecureAppLocker.Manager
 
             if (string.IsNullOrEmpty(newPass))
             {
-                ShowError("New password cannot be empty.");
+                ShowError(LocalizationManager.T("Password.EmptyError", "New password cannot be empty."));
                 return;
             }
 
             if (newPass != confirmPass)
             {
-                ShowError("New passwords do not match.");
+                ShowError(LocalizationManager.T("Password.MismatchError", "New passwords do not match."));
                 return;
             }
 
             if (!Regex.IsMatch(newPass, PasswordRegex))
             {
-                ShowError("Password contains invalid characters. Use only English letters, numbers, and standard punctuation.");
+                ShowError(LocalizationManager.T("Password.InvalidCharsError", "Password contains invalid characters. Use only English letters, numbers, and standard punctuation."));
                 return;
             }
 
             bool isDefaultPassword = VerifyDPAPIPassword("1234", _config.MasterPasswordHash);
             if (!isDefaultPassword && !VerifyDPAPIPassword(oldPass, _config.MasterPasswordHash))
             {
-                ShowError("Incorrect current password.");
+                ShowError(LocalizationManager.T("Password.IncorrectCurrentError", "Incorrect current password."));
                 return;
             }
 
@@ -1851,6 +2036,7 @@ namespace SecureAppLocker.Manager
             tempConfig.IsActive = _config.IsActive;
             tempConfig.EnableLogging = _config.EnableLogging;
             tempConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
+            tempConfig.Language = _config.Language;
             tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -1872,25 +2058,28 @@ namespace SecureAppLocker.Manager
                 ConfirmPasswordBox.Password = string.Empty;
                 LoadConfiguration();
 
-                await ShowRecoveryKeyDialogAsync("Recovery Code Generated", recoveryCode, "Your offline recovery code is:");
-                ShowSuccess("Master Password updated successfully.");
+                await ShowRecoveryKeyDialogAsync(
+                    LocalizationManager.T("Password.RecoveryGeneratedTitle", "Recovery Code Generated"),
+                    recoveryCode,
+                    LocalizationManager.T("Password.RecoveryGeneratedSubtitle", "Your offline recovery code is:"));
+                ShowSuccess(LocalizationManager.T("Password.UpdatedSuccess", "Master Password updated successfully."));
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to save configuration: {ex.Message}");
+                ShowError(LocalizationManager.F("Common.SaveFailed", "Failed to save configuration: {0}", ex.Message));
             }
         }
 
         private async Task ShowRecoveryKeyDialogAsync(string title, string recoveryCode, string subtitle)
         {
             var codeTextBox = new TextBox { Text = recoveryCode, IsReadOnly = true, Margin = new Thickness(0, 8, 8, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
-            var copyBtn = new Button { Content = "Copy to Clipboard", Margin = new Thickness(0, 8, 0, 0) };
+            var copyBtn = new Button { Content = LocalizationManager.T("Password.CopyToClipboard", "Copy to Clipboard"), Margin = new Thickness(0, 8, 0, 0) };
             copyBtn.Click += (s, e) =>
             {
                 var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
                 dp.SetText(recoveryCode);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
-                copyBtn.Content = "Copied!";
+                copyBtn.Content = LocalizationManager.T("Common.Copied", "Copied!");
             };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1904,7 +2093,14 @@ namespace SecureAppLocker.Manager
             { 
                 Children = 
                 { 
-                    new TextBlock { Text = $"{subtitle}\n\nPlease save this securely offline. You will need it to reset your password if you forget it.", TextWrapping = TextWrapping.Wrap }, 
+                    new TextBlock
+                    {
+                        Text = LocalizationManager.F(
+                            "Password.RecoverySaveNotice",
+                            "{0}\n\nPlease save this securely offline. You will need it to reset your password if you forget it.",
+                            subtitle),
+                        TextWrapping = TextWrapping.Wrap
+                    }, 
                     grid 
                 } 
             };
@@ -1913,7 +2109,7 @@ namespace SecureAppLocker.Manager
             {
                 Title = title,
                 Content = stackPanel,
-                CloseButtonText = "I have saved it",
+                CloseButtonText = LocalizationManager.T("Password.RecoverySavedButton", "I have saved it"),
                 XamlRoot = this.Content.XamlRoot
             };
             await dialog.ShowAsync();
@@ -1923,20 +2119,28 @@ namespace SecureAppLocker.Manager
         {
             if (string.IsNullOrEmpty(_config.EncryptedRecoveryCode))
             {
-                ShowError("No recovery key available to view. Please change your master password to generate one.");
+                ShowError(LocalizationManager.T("Password.NoRecoveryAvailable", "No recovery key available to view. Please change your master password to generate one."));
                 return;
             }
 
-            var passwordBox = new PasswordBox { PlaceholderText = "Enter Master Password" };
+            var passwordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Auth.PasswordPlaceholder", "Enter Master Password") };
             var errorTextBlock = new TextBlock { Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
-            var stackPanel = new StackPanel { Children = { new TextBlock { Text = "Verify your Master Password to view your recovery key.", Margin = new Thickness(0, 0, 0, 8) }, passwordBox, errorTextBlock } };
+            var stackPanel = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = LocalizationManager.T("Password.VerifyToViewPrompt", "Verify your Master Password to view your recovery key."), Margin = new Thickness(0, 0, 0, 8) },
+                    passwordBox,
+                    errorTextBlock
+                }
+            };
 
             var dialog = new ContentDialog
             {
-                Title = "Verify Password",
+                Title = LocalizationManager.T("Password.VerifyTitle", "Verify Password"),
                 Content = stackPanel,
-                PrimaryButtonText = "Verify",
-                CloseButtonText = "Cancel",
+                PrimaryButtonText = LocalizationManager.T("Password.VerifyAction", "Verify"),
+                CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = this.Content.XamlRoot
             };
@@ -1954,7 +2158,7 @@ namespace SecureAppLocker.Manager
                     {
                         args.Cancel = true;
                         passwordBox.Password = string.Empty;
-                        errorTextBlock.Text = "Incorrect password. Please try again.";
+                        errorTextBlock.Text = LocalizationManager.T("Password.IncorrectTryAgain", "Incorrect password. Please try again.");
                         errorTextBlock.Visibility = Visibility.Visible;
                     }
                 }
@@ -1968,11 +2172,14 @@ namespace SecureAppLocker.Manager
                     byte[] encryptedBytes = Convert.FromBase64String(_config.EncryptedRecoveryCode);
                     string recoveryCode = CryptoHelper.UnprotectLocalData(encryptedBytes);
                     
-                    await ShowRecoveryKeyDialogAsync("Recovery Key Backup", recoveryCode, "Your current recovery code is:");
+                    await ShowRecoveryKeyDialogAsync(
+                        LocalizationManager.T("Password.RecoveryBackupTitle", "Recovery Key Backup"),
+                        recoveryCode,
+                        LocalizationManager.T("Password.RecoveryCurrentSubtitle", "Your current recovery code is:"));
                 }
                 catch (Exception ex)
                 {
-                    ShowError($"Failed to decrypt recovery key: {ex.Message}");
+                    ShowError(LocalizationManager.F("Password.DecryptRecoveryFailed", "Failed to decrypt recovery key: {0}", ex.Message));
                 }
             }
         }
@@ -1983,7 +2190,7 @@ namespace SecureAppLocker.Manager
             return RandomNumberGenerator.GetString(chars, 16);
         }
 
-        private async System.Threading.Tasks.Task SaveConfigAndNotifyAsync(string message = "Configuration saved successfully.")
+        private async System.Threading.Tasks.Task SaveConfigAndNotifyAsync(string? message = null)
         {
             try
             {
@@ -1999,6 +2206,7 @@ namespace SecureAppLocker.Manager
                 freshConfig.PausedUntilUtc = _config.PausedUntilUtc;
                 freshConfig.EnableLogging = _config.EnableLogging;
                 freshConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
+                freshConfig.Language = LocalizationManager.NormalizeCode(_config.Language);
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -2006,13 +2214,13 @@ namespace SecureAppLocker.Manager
 
                 bool success = await ConfigManager.SaveConfigViaIPCAsync(freshConfig);
                 if (success)
-                    ShowSuccess(message);
+                    ShowSuccess(message ?? LocalizationManager.T("Common.ConfigSaved", "Configuration saved successfully."));
                 else
-                    ShowError("Failed to save configuration via IPC. Service might be unavailable.");
+                    ShowError(LocalizationManager.T("Common.SaveIpcUnavailable", "Failed to save configuration via IPC. Service might be unavailable."));
             }
             catch (Exception ex)
             {
-                ShowError($"Failed to save configuration: {ex.Message}");
+                ShowError(LocalizationManager.F("Common.SaveFailed", "Failed to save configuration: {0}", ex.Message));
             }
         }
 
@@ -2046,7 +2254,9 @@ namespace SecureAppLocker.Manager
                 _config.IsActive = DeactivateSwitch.IsOn;
                 _config.PausedUntilUtc = null;
                 UpdatePauseUiState();
-                await SaveConfigAndNotifyAsync(_config.IsActive ? "Protection Activated." : "Protection Deactivated.");
+                await SaveConfigAndNotifyAsync(_config.IsActive
+                    ? LocalizationManager.T("Protection.ActivatedMsg", "Protection Activated.")
+                    : LocalizationManager.T("Protection.DeactivatedMsg", "Protection Deactivated."));
             }
         }
 
@@ -2058,7 +2268,7 @@ namespace SecureAppLocker.Manager
             {
                 _config.PausedUntilUtc = DateTime.UtcNow.AddMinutes(minutes);
                 UpdatePauseUiState();
-                await SaveConfigAndNotifyAsync($"Protection paused for {minutes} minutes. It will auto-rearm automatically.");
+                await SaveConfigAndNotifyAsync(LocalizationManager.F("Protection.PausedMsg", "Protection paused for {0} minutes. It will auto-rearm automatically.", minutes));
             }
         }
 
@@ -2068,7 +2278,7 @@ namespace SecureAppLocker.Manager
 
             _config.PausedUntilUtc = null;
             UpdatePauseUiState();
-            await SaveConfigAndNotifyAsync("Protection resumed.");
+            await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.ResumedMsg", "Protection resumed."));
         }
 
         private void PauseTimer_Tick(object? sender, object e)
@@ -2077,7 +2287,7 @@ namespace SecureAppLocker.Manager
             {
                 _config.PausedUntilUtc = null;
                 UpdatePauseUiState();
-                ShowSuccess("Timed pause expired. Protection is active again.");
+                ShowSuccess(LocalizationManager.T("Protection.PauseExpiredMsg", "Timed pause expired. Protection is active again."));
                 return;
             }
 
@@ -2099,7 +2309,7 @@ namespace SecureAppLocker.Manager
                     int mins = (int)remaining.TotalMinutes;
                     int secs = remaining.Seconds;
                     string localEndTime = _config.PausedUntilUtc.Value.ToLocalTime().ToString("HH:mm");
-                    PauseStatusText.Text = $"Paused. Auto-rearms in {mins}m {secs:D2}s (at {localEndTime}).";
+                    PauseStatusText.Text = LocalizationManager.F("Protection.PausedCountdown", "Paused. Auto-rearms in {0}m {1:D2}s (at {2}).", mins, secs, localEndTime);
                     PauseStatusPanel.Visibility = Visibility.Visible;
 
                     if (!_pauseTimer.IsEnabled)
@@ -2199,5 +2409,6 @@ namespace SecureAppLocker.Manager
         public int PollingIntervalMs { get; set; } = 300;
         public bool EnableLogging { get; set; } = true;
         public bool AutoUnlockOnMatch { get; set; } = false;
+        public string Language { get; set; } = "en";
     }
 }
