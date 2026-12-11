@@ -455,7 +455,7 @@
 								<TextBlock Text="Add or customize a language by placing a single JSON file in the Languages folder and clicking Reload. Contributions are welcome via GitHub." local:Loc.Key="Language.CommunityDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								<StackPanel Orientation="Horizontal" Spacing="8">
 									<Button Content="Open Languages Folder" local:Loc.Key="Language.OpenFolder" Click="OpenLanguagesFolder_Click" MinWidth="180" />
-									<HyperlinkButton Content="Contribute a Translation on GitHub" local:Loc.Key="Language.ContributeLink" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker" VerticalAlignment="Center" />
+									<HyperlinkButton Content="Contribute a Translation on GitHub" local:Loc.Key="Language.ContributeLink" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/wiki/Translation-Guide" VerticalAlignment="Center" />
 								</StackPanel>
 							</StackPanel>
 						</StackPanel>

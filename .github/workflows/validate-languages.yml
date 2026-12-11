@@ -1,0 +1,28 @@
+name: Validate Languages
+
+on:
+  pull_request:
+    paths:
+      - 'Languages/**'
+      - 'scripts/Validate-Languages.ps1'
+      - '.github/workflows/validate-languages.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'Languages/**'
+      - 'scripts/Validate-Languages.ps1'
+      - '.github/workflows/validate-languages.yml'
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate Language Files
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run language validation script
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Validate-Languages.ps1

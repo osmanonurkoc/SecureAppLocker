@@ -114,7 +114,7 @@
     "Protection.PausedCountdown": "Duraklatıldı. {0}dk {1:D2}sn sonra otomatik açılacak ({2}).",
 
     "UsbKeys.Title": "Donanım USB Anahtarı",
-    "UsbKeys.Description": "Parola istemlerini atlamak için kayıtlı bir USB sürücü takın. Sürücü çıkarıldığında tüm kilit açma önbellekleri anında sıfırlanır.",
+    "UsbKeys.Description": "Parola istemlerini atlamak için kayıtlı bir USB sürücü takın. Sürücü çıkarıldığında tüm kilit açma önbellekleri anında sıfırlanır ve uygulamalar kilitlenir.",
     "UsbKeys.RevokeTooltip": "USB Anahtarını İptal Et",
     "UsbKeys.RegisterButton": "USB Sürücü Kaydet...",
     "UsbKeys.StatusNoneRegistered": "Kayıtlı USB anahtarı yok.",

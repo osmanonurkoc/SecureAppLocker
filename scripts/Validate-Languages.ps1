@@ -4,26 +4,44 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function ConvertTo-StringMap {
+    param($InputObject)
+
+    $map = New-Object 'System.Collections.Generic.Dictionary[string, string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -eq $InputObject -or $InputObject -isnot [PSCustomObject]) {
+        return $map
+    }
+
+    foreach ($prop in $InputObject.PSObject.Properties) {
+        $map[$prop.Name] = if ($null -eq $prop.Value) { '' } else { [string]$prop.Value }
+    }
+
+    return $map
+}
+
+function Get-Placeholders {
+    param([string]$Text)
+
+    $regexMatches = [regex]::Matches($Text, '\{(\d+)(?:[^}]*)\}')
+    return ($regexMatches | ForEach-Object { $_.Value } | Sort-Object -Unique) -join ','
+}
+
 $templatePath = Join-Path $LanguagesDir 'en.template.json'
 if (-not (Test-Path $templatePath)) {
     Write-Error "Template file not found: $templatePath"
     exit 1
 }
 
-$template = Get-Content -Path $templatePath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
-$templateStrings = $template['strings']
-if (-not $templateStrings) {
+$templateRaw = [System.IO.File]::ReadAllText($templatePath, [System.Text.Encoding]::UTF8)
+$templateData = $templateRaw | ConvertFrom-Json
+$templateStrings = ConvertTo-StringMap $templateData.strings
+if ($templateStrings.Count -eq 0) {
     Write-Error "Template file has no 'strings' object."
     exit 1
 }
 
-function Get-Placeholders([string]$Text) {
-    $matches = [regex]::Matches($Text, '\{(\d+)(?:[^}]*)\}')
-    return ($matches | ForEach-Object { $_.Value } | Sort-Object -Unique) -join ','
-}
-
-$files = Get-ChildItem -Path $LanguagesDir -Filter '*.json' -File |
-    Where-Object { $_.Name -notlike '*.template.json' }
+$files = @(Get-ChildItem -Path $LanguagesDir -Filter '*.json' -File |
+    Where-Object { $_.Name -notlike '*.template.json' })
 
 if ($files.Count -eq 0) {
     Write-Warning "No translation files found in $LanguagesDir."
@@ -36,7 +54,8 @@ foreach ($file in $files) {
     Write-Host "`nChecking $($file.Name)..." -ForegroundColor Cyan
 
     try {
-        $data = Get-Content -Path $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+        $raw = [System.IO.File]::ReadAllText($file.FullName, [System.Text.Encoding]::UTF8)
+        $data = $raw | ConvertFrom-Json
     }
     catch {
         Write-Host "  [ERROR] Invalid JSON: $($_.Exception.Message)" -ForegroundColor Red
@@ -44,21 +63,24 @@ foreach ($file in $files) {
         continue
     }
 
-    $meta = $data['meta']
-    $strings = $data['strings']
+    $meta = ConvertTo-StringMap $data.meta
+    $strings = ConvertTo-StringMap $data.strings
 
-    if (-not $meta -or [string]::IsNullOrWhiteSpace($meta['code']) -or [string]::IsNullOrWhiteSpace($meta['nativeName'])) {
+    $metaCode = if ($meta.ContainsKey('code')) { $meta['code'] } else { '' }
+    $metaNative = if ($meta.ContainsKey('nativeName')) { $meta['nativeName'] } else { '' }
+
+    if ([string]::IsNullOrWhiteSpace($metaCode) -or [string]::IsNullOrWhiteSpace($metaNative)) {
         Write-Host "  [ERROR] 'meta.code' and 'meta.nativeName' are required." -ForegroundColor Red
         $hasErrors = $true
     }
     else {
-        $expectedName = "$($meta['code'].ToLowerInvariant()).json"
+        $expectedName = "$($metaCode.ToLowerInvariant()).json"
         if ($file.Name.ToLowerInvariant() -ne $expectedName) {
             Write-Host "  [WARN] Filename '$($file.Name)' does not match meta.code ('$expectedName')." -ForegroundColor Yellow
         }
     }
 
-    if (-not $strings) {
+    if ($null -eq $data.strings -or $data.strings -isnot [PSCustomObject]) {
         Write-Host "  [ERROR] Missing 'strings' object." -ForegroundColor Red
         $hasErrors = $true
         continue
@@ -74,13 +96,13 @@ foreach ($file in $files) {
             continue
         }
 
-        $val = [string]$strings[$key]
+        $val = $strings[$key]
         if ([string]::IsNullOrWhiteSpace($val)) {
             $empty += $key
             continue
         }
 
-        $expectedPh = Get-Placeholders ([string]$templateStrings[$key])
+        $expectedPh = Get-Placeholders $templateStrings[$key]
         $actualPh = Get-Placeholders $val
         if ($expectedPh -ne $actualPh) {
             $placeholderMismatch += "$key (expected: [$expectedPh], got: [$actualPh])"

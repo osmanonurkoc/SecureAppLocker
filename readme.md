@@ -59,7 +59,8 @@ While the core background service is designed to trigger a system BSOD if forcef
 
 ## ✨ Key Features
 
-* **🎛️ Master Protection Switch & Timed Pause (Auto-Rearm):** Toggle the Master Protection Switch in the Protection tab to turn all locks on or off, or pause protection for **5, 15, 30, or 60 minutes**. The background service tracks the timer, so protection turns back on automatically even if Manager is closed. Activity logging can be toggled separately in the **Backup & Logs** tab.
+* **🎛️ Master Protection Switch & Timed Pause (Auto-Rearm):** Toggle the Master Protection Switch in the Protection tab to turn all locks on or off, or pause protection for **5, 15, 30, or 60 minutes**. The background service tracks the timer, so protection turns back on automatically even if Manager is closed. Activity logging can be toggled separately in the **Backup & Logs** tab, with an **Open Audit Log** button to open `audit.log` directly.
+* **🔓 Auto-Unlock on Password Match:** Optionally enable automatic unlocking in the **Protection** tab so apps unlock as soon as the entered password matches, without pressing Enter.
 * **🔌 Hardware USB Key Unlock:** Register one or more USB drives as physical unlock keys. Each key writes a hidden 256-bit `.salkey` file bound to the drive's Volume GUID and storage hardware ID. While an authorized drive is plugged in, password prompts are bypassed; unplugging it clears all active unlock caches immediately.
 * **📦 Portable Configuration Backup (Export / Import JSON):** Export and import your protected apps, System Hardening state, trusted exceptions, and general settings as JSON with **Merge** or **Replace All** modes. Master password hashes, recovery keys, and USB keys are excluded from backups.
 * **📋 Start Menu App Picker:** Pick installed Win32 apps from the built-in Start Menu scanner with search and multi-select, or browse for any `.exe` manually.
@@ -77,7 +78,8 @@ While the core background service is designed to trigger a system BSOD if forcef
 * **🧱 Fail-Secure Architecture:** If the user forcefully closes the password prompt (UI), the background service enters *Lockdown Mode*. Protected apps will be instantly killed without a prompt, locking out the user completely until the UI is manually restarted.
 * **🔌 Session-Independent IPC:** Uses robust Named Pipes to communicate securely between the SYSTEM-level background service (Session 0) and the user-level UI (Session 1).
 * **🔑 Offline Recovery & Uninstaller Protection:** Generates a locally encrypted DPAPI recovery key so you can reset your Master Password without needing an internet connection. Furthermore, the installer demands a custom uninstall password to stop unauthorized removals.
-* **🎨 WinUI 3 Settings-Style UI & Update Checks:** A horizontal Windows 11 Settings-style dashboard with Mica backdrop, split navigation (`Apps`, `Protection`, `USB Keys`, `Password`, `Backup & Logs`, `Audit Logs`, and `About`), and built-in GitHub Releases update checking.
+* **🌍 Dynamic Multi-Language Support:** Switch the interface language for both Manager and the Password Prompt live from the **Language** tab using single-file external JSON translations in the `Languages` folder. Missing keys automatically fall back to built-in English, and translators can test edits instantly via the **Reload** button.
+* **🎨 WinUI 3 Settings-Style UI & Update Checks:** A horizontal Windows 11 Settings-style dashboard with Mica backdrop, split navigation (`Apps`, `Protection`, `USB Keys`, `Password`, `Backup & Logs`, `Audit Logs`, `Language`, and `About`), and built-in GitHub Releases update checking.
 
 ## 🚀 Getting Started
 
@@ -112,9 +114,24 @@ However, do not let that fool you. This is not raw, unchecked output. Every sing
 
 ## 🤝 Contributing & Bug Reports
 
-Contributions, feature requests, and bug reports are highly welcome!
+Contributions, feature requests, translations, and bug reports are highly welcome!
 * **Found a bug?** The Windows process architecture can be tricky across different setups. Please open an **Issue** with steps to reproduce, and specify your Windows version.
 * **Want to contribute?** Feel free to fork the repository, create a feature branch, and submit a **Pull Request**.
+
+### 🌍 Adding or Updating a Translation
+
+SecureAppLocker uses single-file flat JSON translations with automatic English fallback. No coding tools or recompilation are required.
+
+👉 **[Read the step-by-step Translation Guide on the Wiki](https://github.com/osmanonurkoc/SecureAppLocker/wiki/Translation-Guide)** (covers Notepad editing, live testing, browser-only Pull Requests, and an Issue fallback).
+
+Quick checklist before opening a Pull Request:
+1. Copy `Languages/en.template.json` to `Languages/<code>.json` using the language's [ISO 639-1 code](https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes), update `meta` (keep `version` current and preserve original authors when updating an existing file), and translate the values under `strings`.
+2. **Quality & fit:** Do not submit raw, unreviewed machine translations, and keep button and tab labels concise so text does not overflow.
+3. **Test live (required):** Drop the file into **Language > Open Languages Folder**, click **Reload**, and check every tab in Manager plus the password prompt.
+4. **Validate (required for PRs):** Run the validation script from the repository root (compatible with built-in Windows PowerShell 5.1 and PowerShell 7) and confirm there are no errors. GitHub Actions also runs this check automatically on translation PRs:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\Validate-Languages.ps1
+   ```
 
 ## 📄 License
 
