@@ -1,0 +1,88 @@
+name: Bug Report
+description: Report a problem or unexpected behavior in SecureAppLocker.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. Please include details about your Windows setup and what happened so it can be reproduced.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description
+      description: Describe clearly what went wrong.
+      placeholder: What happened instead of what you expected?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: List the exact steps needed to trigger the issue.
+      placeholder: |
+        1. Open SecureAppLocker Manager...
+        2. Go to...
+        3. Click...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What should happen, and what actually happened?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Manager (WinUI 3)
+        - Background Service (NT Service)
+        - Password Prompt UI
+        - Installer / Uninstaller
+        - Context Menu / Trusted Run
+        - Localization / Languages
+        - Other / Unsure
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: SecureAppLocker Version
+      description: Which version or release tag are you running?
+      placeholder: e.g. 1.2.1
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: Windows Version & Build
+      description: Run `winver` to check your exact Windows version and build.
+      placeholder: e.g. Windows 11 24H2 (Build 26100)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots
+      description: Paste relevant log lines (without sensitive data) or attach screenshots/videos.
+      render: shell
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checks
+      options:
+        - label: I searched existing issues to make sure this is not a duplicate.
+          required: true
+        - label: I tested with the latest available release (or current main branch).
+          required: true

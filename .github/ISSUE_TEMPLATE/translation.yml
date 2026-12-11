@@ -1,0 +1,73 @@
+name: Translation
+description: Submit a new language translation, update an existing one, or report a translation fix.
+title: "[Translation]: "
+labels: ["translation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For step-by-step instructions, see the [Translation Guide](https://github.com/osmanonurkoc/SecureAppLocker/wiki/Translation-Guide).
+        Opening a Pull Request is the recommended way to contribute, but you can also submit a tested translation here.
+
+  - type: dropdown
+    id: action_type
+    attributes:
+      label: Submission Type
+      options:
+        - New Language Translation
+        - Update Existing Translation
+        - Fix Typo / Clipped Text / Translation Bug
+    validations:
+      required: true
+
+  - type: input
+    id: language_info
+    attributes:
+      label: Language & Code
+      description: Include the language name, native name, and ISO 639-1 code (or regional code).
+      placeholder: e.g. German (Deutsch) - de
+    validations:
+      required: true
+
+  - type: input
+    id: target_version
+    attributes:
+      label: Target App Version (`meta.version`)
+      description: Which SecureAppLocker / template version was this translation prepared for?
+      placeholder: e.g. 1.2.1
+    validations:
+      required: true
+
+  - type: input
+    id: credit
+    attributes:
+      label: Credit Name / Handle (`meta.author`)
+      description: How should your credit appear? If updating an existing translation, list original authors too.
+      placeholder: e.g. @username or Your Name
+    validations:
+      required: true
+
+  - type: textarea
+    id: translation_json
+    attributes:
+      label: Translation JSON Content or Notes
+      description: Drag and drop your `.json` (or `.txt`) file here, paste the JSON content inside a code block, or describe the translation issue.
+      render: json
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Notes
+      description: Mention any untranslated keys, UI text length concerns, or other context.
+
+  - type: checkboxes
+    id: verification
+    attributes:
+      label: Required Checks
+      options:
+        - label: I tested the translation live in SecureAppLocker Manager and checked that UI text does not clip or break.
+          required: true
+        - label: I preserved format placeholders (`{0}`, `{1}`, `{1:D2}`) and `\n` sequences.
+          required: true
+        - label: This is not an unreviewed raw machine translation.
+          required: true

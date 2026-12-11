@@ -1,0 +1,51 @@
+name: Feature Request
+description: Suggest a new feature, improvement, or workflow enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share your idea and explain the problem it solves in daily use.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: What feature or improvement are you proposing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Problem & Use Case
+      description: Why is this needed, and how would it help?
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed Behavior / Details
+      description: Optional UI ideas, settings behavior, or edge cases to consider.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - Manager UI & Settings
+        - Background Service & Process Locking
+        - Password Prompt & Unlock Flow
+        - USB Keys / Backup / Audit Logs
+        - Localization & Documentation
+        - Other / Unsure
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checks
+      options:
+        - label: I checked existing issues and discussions to avoid duplicates.
+          required: true
