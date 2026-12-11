@@ -2,10 +2,8 @@ name: Validate Languages
 
 on:
   pull_request:
-    paths:
-      - 'Languages/**'
-      - 'scripts/Validate-Languages.ps1'
-      - '.github/workflows/validate-languages.yml'
+    branches:
+      - main
   push:
     branches:
       - main
