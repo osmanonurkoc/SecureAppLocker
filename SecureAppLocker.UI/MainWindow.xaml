@@ -39,11 +39,31 @@
 				<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
 					<TextBlock x:Name="AppPathText" Text="SecureAppLocker\target.exe" 
                                Style="{ThemeResource BodyTextBlockStyle}"/>
-					<TextBlock x:Name="PasswordLabelText" Text="Password" 
-                               Style="{ThemeResource CaptionTextBlockStyle}"/>
+					<Grid>
+						<Grid.ColumnDefinitions>
+							<ColumnDefinition Width="*"/>
+							<ColumnDefinition Width="Auto"/>
+						</Grid.ColumnDefinitions>
+						<TextBlock x:Name="PasswordLabelText" Grid.Column="0" Text="Password"
+                                   Style="{ThemeResource CaptionTextBlockStyle}"
+                                   VerticalAlignment="Center"/>
+						<StackPanel x:Name="CapsLockWarningPanel" Grid.Column="1"
+                                    Orientation="Horizontal" Spacing="4"
+                                    VerticalAlignment="Center" Visibility="Collapsed">
+							<FontIcon Glyph="&#xE7BA;" FontSize="12"
+                                      Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                      VerticalAlignment="Center"/>
+							<TextBlock x:Name="CapsLockWarningText" Text="Caps Lock is on"
+                                       Style="{ThemeResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                       VerticalAlignment="Center"/>
+						</StackPanel>
+					</Grid>
 					<PasswordBox x:Name="PasswordInput" 
                                  PlaceholderText="Enter master password" 
+                                 GotFocus="PasswordInput_GotFocus"
                                  KeyDown="PasswordInput_KeyDown"
+                                 KeyUp="PasswordInput_KeyUp"
                                  PasswordChanged="PasswordInput_PasswordChanged"/>
 					<CheckBox x:Name="RunAsAdminCheckBox" 
                               Content="Run as Administrator" 

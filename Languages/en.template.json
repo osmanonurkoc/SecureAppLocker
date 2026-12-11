@@ -32,6 +32,7 @@
     "Prompt.Verifying": "Verifying...",
     "Prompt.IncorrectPassword": "Incorrect password.",
     "Prompt.ErrorContactingService": "Error contacting Service.",
+    "Prompt.CapsLockOn": "Caps Lock is on",
 
     "Nav.Apps": "Apps",
     "Nav.Protection": "Protection",

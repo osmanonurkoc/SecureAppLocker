@@ -81,7 +81,9 @@ namespace SecureAppLocker.UI
 			this.SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
 			CustomizeWindowStructure();
 			this.Closed += MainWindow_Closed;
+			this.Activated += MainWindow_Activated;
 			ApplyLocalization();
+			UpdateCapsLockIndicator();
 
 			ParseCommandLineArguments();
 		}
@@ -155,6 +157,7 @@ namespace SecureAppLocker.UI
 			this.Title = LocalizationManager.T("Prompt.WindowTitle", "Windows Security");
 			PromptTitleText.Text = LocalizationManager.T("Prompt.Title", "First, verify the master password.");
 			PasswordLabelText.Text = LocalizationManager.T("Prompt.PasswordLabel", "Password");
+			CapsLockWarningText.Text = LocalizationManager.T("Prompt.CapsLockOn", "Caps Lock is on");
 			PasswordInput.PlaceholderText = LocalizationManager.T("Prompt.PasswordPlaceholder", "Enter master password");
 			RunAsAdminCheckBox.Content = LocalizationManager.T("Prompt.RunAsAdmin", "Run as Administrator");
 			SubmitButton.Content = LocalizationManager.T("Common.OK", "OK");
@@ -239,6 +242,7 @@ namespace SecureAppLocker.UI
 			this.AppWindow.Show(true);
 			ForceForegroundWindow();
 			this.Activate();
+			UpdateCapsLockIndicator();
 			FocusPasswordInput();
 		}
 
@@ -326,12 +330,36 @@ namespace SecureAppLocker.UI
 			await VerifyPasswordAsync();
 		}
 
+		private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
+		{
+			UpdateCapsLockIndicator();
+		}
+
+		private void PasswordInput_GotFocus(object sender, RoutedEventArgs e)
+		{
+			UpdateCapsLockIndicator();
+		}
+
 		private async void PasswordInput_KeyDown(object sender, KeyRoutedEventArgs e)
 		{
+			UpdateCapsLockIndicator();
+
 			if (e.Key == Windows.System.VirtualKey.Enter)
 			{
 				await VerifyPasswordAsync();
 			}
+		}
+
+		private void PasswordInput_KeyUp(object sender, KeyRoutedEventArgs e)
+		{
+			UpdateCapsLockIndicator();
+		}
+
+		private void UpdateCapsLockIndicator()
+		{
+			var state = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.CapitalLock);
+			bool isCapsLockOn = (state & Windows.UI.Core.CoreVirtualKeyStates.Locked) == Windows.UI.Core.CoreVirtualKeyStates.Locked;
+			CapsLockWarningPanel.Visibility = isCapsLockOn ? Visibility.Visible : Visibility.Collapsed;
 		}
 
 		private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)

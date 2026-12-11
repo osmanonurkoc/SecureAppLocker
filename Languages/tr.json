@@ -32,6 +32,7 @@
     "Prompt.Verifying": "Doğrulanıyor...",
     "Prompt.IncorrectPassword": "Hatalı parola.",
     "Prompt.ErrorContactingService": "Servise bağlanırken hata oluştu.",
+    "Prompt.CapsLockOn": "Caps Lock açık",
 
     "Nav.Apps": "Uygulamalar",
     "Nav.Protection": "Koruma",
