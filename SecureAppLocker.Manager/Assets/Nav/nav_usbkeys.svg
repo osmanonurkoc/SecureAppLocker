@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="usb_body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#606266"/>
+      <stop offset="100%" stop-color="#525457"/>
+    </linearGradient>
+    <linearGradient id="usb_plug" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E0E2E5"/>
+      <stop offset="100%" stop-color="#D1D3D6"/>
+    </linearGradient>
+  </defs>
+  <!-- Metallic USB-A connector on right -->
+  <rect x="16.2" y="7.5" width="6.3" height="9.0" rx="0.9" fill="url(#usb_plug)"/>
+  <rect x="18.6" y="9.0" width="2.2" height="2.2" rx="0.5" fill="#4D4E51" stroke="#3B3D40" stroke-width="0.35"/>
+  <rect x="18.6" y="12.8" width="2.2" height="2.2" rx="0.5" fill="#4D4E51" stroke="#3B3D40" stroke-width="0.35"/>
+  <!-- Dark charcoal rounded body on left -->
+  <rect x="1.5" y="4.7" width="15.8" height="14.6" rx="3.1" fill="url(#usb_body)"/>
+</svg>

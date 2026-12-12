@@ -76,6 +76,7 @@ namespace SecureAppLocker.Manager
             this.SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
             AppsListView.ItemsSource = AppsList;
             MainNavView.SelectedItem = NavAppsItem;
+            ApplyNavigationIcons();
             
             CustomizeWindowStructure();
 
@@ -371,8 +372,8 @@ namespace SecureAppLocker.Manager
 
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {
-                presenter.PreferredMinimumWidth = 760;
-                presenter.PreferredMinimumHeight = 520;
+                presenter.PreferredMinimumWidth = 540;
+                presenter.PreferredMinimumHeight = 480;
             }
 
             var displayArea = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(wndId, Microsoft.UI.Windowing.DisplayAreaFallback.Primary);
@@ -841,6 +842,24 @@ namespace SecureAppLocker.Manager
             ShowInfo(LocalizationManager.T("Audit.Refreshed", "Audit logs refreshed."));
         }
 
+        private void TitleBarPaneToggleButton_Click(object sender, RoutedEventArgs e)
+        {
+            MainNavView.IsPaneOpen = !MainNavView.IsPaneOpen;
+        }
+
+        private void MainNavView_DisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args)
+        {
+            bool isMinimal = args.DisplayMode == NavigationViewDisplayMode.Minimal;
+            if (TitleBarPaneToggleButton != null)
+            {
+                TitleBarPaneToggleButton.Visibility = isMinimal ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (AppTitleBar != null)
+            {
+                AppTitleBar.Padding = isMinimal ? new Thickness(6, 0, 0, 0) : new Thickness(16, 0, 0, 0);
+            }
+        }
+
         private void MainNavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
         {
             if (AboutPage == null || args.SelectedItem is not NavigationViewItem selectedItem)
@@ -910,6 +929,94 @@ namespace SecureAppLocker.Manager
                 "About" => LocalizationManager.T("Nav.About", "About"),
                 _ => LocalizationManager.T("Nav.Apps", "Apps")
             };
+        }
+
+        private void ApplyNavigationIcons()
+        {
+            const double NavIconSize = 22;
+
+            string navDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Nav");
+            if (!Directory.Exists(navDir))
+                return;
+
+            var items = MainNavView.MenuItems
+                .Concat(MainNavView.FooterMenuItems)
+                .OfType<NavigationViewItem>();
+
+            foreach (var item in items)
+            {
+                string? tag = item.Tag?.ToString();
+                if (string.IsNullOrWhiteSpace(tag))
+                    continue;
+
+                string baseName = $"nav_{tag.ToLowerInvariant()}";
+                string? iconPath = FindNavIconFile(navDir, baseName);
+                if (iconPath == null)
+                    continue;
+
+                try
+                {
+                    var uri = new Uri(iconPath, UriKind.Absolute);
+                    Microsoft.UI.Xaml.Media.ImageSource source = iconPath.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
+                        ? new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(uri)
+                        : new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(uri);
+
+                    item.Icon = new ImageIcon
+                    {
+                        Source = source,
+                        Width = NavIconSize,
+                        Height = NavIconSize
+                    };
+
+                    item.Loaded += (_, _) => ResizeNavItemIcon(item, NavIconSize);
+                    ResizeNavItemIcon(item, NavIconSize);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static void ResizeNavItemIcon(NavigationViewItem item, double size)
+        {
+            var iconBox = FindVisualDescendant<Viewbox>(item, "IconBox");
+            if (iconBox != null)
+            {
+                iconBox.Width = size;
+                iconBox.Height = size;
+                iconBox.MaxWidth = size;
+                iconBox.MaxHeight = size;
+            }
+        }
+
+        private static T? FindVisualDescendant<T>(DependencyObject root, string name) where T : FrameworkElement
+        {
+            int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is T match && match.Name == name)
+                    return match;
+
+                var nested = FindVisualDescendant<T>(child, name);
+                if (nested != null)
+                    return nested;
+            }
+
+            return null;
+        }
+
+        private static string? FindNavIconFile(string navDir, string baseName)
+        {
+            string[] extensions = { ".png", ".svg", ".ico" };
+            foreach (string ext in extensions)
+            {
+                string candidate = Path.Combine(navDir, baseName + ext);
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+
+            return null;
         }
 
         private void OnLanguageChanged(object? sender, EventArgs e)

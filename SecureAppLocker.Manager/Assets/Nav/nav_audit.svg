@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="aud_clock_face" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E4E4E4"/>
+    </linearGradient>
+  </defs>
+  <!-- Document page -->
+  <path d="M6.1 2.0 L16.1 2.0 L20.7 6.6 L20.7 21.8 L6.1 21.8 Z" fill="#FAFAFA" stroke="#767573" stroke-width="1.0" stroke-linejoin="round"/>
+  <!-- Folded top-right corner -->
+  <path d="M16.1 2.0 L16.1 6.6 L20.7 6.6 Z" fill="#EFEFEF" stroke="#767573" stroke-width="1.0" stroke-linejoin="round"/>
+  <!-- Overlapping clock at bottom-left -->
+  <circle cx="9.5" cy="15.8" r="6.1" fill="url(#aud_clock_face)" stroke="#A2A2A2" stroke-width="1.35"/>
+  <!-- Clock hands (12 and 3) -->
+  <path d="M9.5 12.4 L9.5 15.8 L12.05 15.8" fill="none" stroke="#5E5E5E" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

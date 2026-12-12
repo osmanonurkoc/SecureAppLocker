@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="flp_body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#707070"/>
+      <stop offset="100%" stop-color="#646464"/>
+    </linearGradient>
+    <linearGradient id="flp_shutter" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C8C8C8"/>
+      <stop offset="100%" stop-color="#B8B8B8"/>
+    </linearGradient>
+  </defs>
+  <!-- Main dark grey floppy housing with bottom-left diagonal chamfer -->
+  <path d="M3.1 2.0 L20.9 2.0 C21.51 2.0 22.0 2.49 22.0 3.1 L22.0 20.9 C22.0 21.51 21.51 22.0 20.9 22.0 L5.0 22.0 C4.65 22.0 4.32 21.86 4.08 21.62 L2.38 19.92 C2.14 19.68 2.0 19.35 2.0 19.0 L2.0 3.1 C2.0 2.49 2.49 2.0 3.1 2.0 Z" fill="url(#flp_body)"/>
+  <!-- Top label with blue header bar -->
+  <rect x="5.0" y="2.0" width="14.0" height="2.0" fill="#0063B2"/>
+  <rect x="5.0" y="4.0" width="14.0" height="9.2" fill="#DCDCDC"/>
+  <line x1="5.0" y1="5.85" x2="19.0" y2="5.85" stroke="#C5C5C5" stroke-width="0.4"/>
+  <line x1="5.0" y1="7.7" x2="19.0" y2="7.7" stroke="#C5C5C5" stroke-width="0.4"/>
+  <line x1="5.0" y1="9.55" x2="19.0" y2="9.55" stroke="#C5C5C5" stroke-width="0.4"/>
+  <line x1="5.0" y1="11.4" x2="19.0" y2="11.4" stroke="#C5C5C5" stroke-width="0.4"/>
+  <!-- Bottom metallic shutter & recessed track -->
+  <rect x="15.8" y="15.3" width="3.2" height="6.7" fill="#5A5A5A" stroke="#4D4D4D" stroke-width="0.3"/>
+  <rect x="5.0" y="15.3" width="10.8" height="6.7" fill="url(#flp_shutter)"/>
+  <line x1="5.0" y1="15.45" x2="15.8" y2="15.45" stroke="#E4E4E4" stroke-width="0.35"/>
+  <rect x="6.95" y="16.5" width="2.45" height="4.4" fill="#636363" stroke="#4D4D4D" stroke-width="0.35"/>
+</svg>

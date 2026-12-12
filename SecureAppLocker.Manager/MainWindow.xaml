@@ -32,23 +32,55 @@
 			<RowDefinition Height="*" />
 		</Grid.RowDefinitions>
 
-		<Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent" Padding="16,0,0,0">
-			<StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
-				<Image Source="ms-appx:///Assets/logo.png" Width="20" Height="20" />
-				<TextBlock Text="SecureAppLocker" Style="{ThemeResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
-			</StackPanel>
+		<Grid Grid.Row="0" Background="Transparent">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition Width="Auto" />
+				<ColumnDefinition Width="*" />
+			</Grid.ColumnDefinitions>
+
+			<Button
+				x:Name="TitleBarPaneToggleButton"
+				Grid.Column="0"
+				Visibility="Collapsed"
+				Click="TitleBarPaneToggleButton_Click"
+				Width="40"
+				Height="34"
+				Margin="6,0,0,0"
+				Padding="0"
+				VerticalAlignment="Center"
+				Background="Transparent"
+				BorderThickness="0"
+				CornerRadius="4"
+				AutomationProperties.Name="Toggle navigation">
+				<FontIcon Glyph="&#xE700;" FontSize="15" />
+			</Button>
+
+			<Grid x:Name="AppTitleBar" Grid.Column="1" Background="Transparent" Padding="16,0,0,0">
+				<StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
+					<Image Source="ms-appx:///Assets/logo.png" Width="20" Height="20" />
+					<TextBlock Text="SecureAppLocker" Style="{ThemeResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+				</StackPanel>
+			</Grid>
 		</Grid>
 
 		<NavigationView
 			x:Name="MainNavView"
 			Grid.Row="1"
-			PaneDisplayMode="Left"
-			OpenPaneLength="210"
-			CompactModeThresholdWidth="640"
+			PaneDisplayMode="Auto"
+			OpenPaneLength="260"
+			CompactModeThresholdWidth="780"
 			ExpandedModeThresholdWidth="780"
+			AlwaysShowHeader="False"
+			IsPaneToggleButtonVisible="False"
 			IsBackButtonVisible="Collapsed"
 			IsSettingsVisible="False"
+			DisplayModeChanged="MainNavView_DisplayModeChanged"
 			SelectionChanged="MainNavView_SelectionChanged">
+
+			<NavigationView.Resources>
+				<SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
+				<SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
+			</NavigationView.Resources>
 
 			<NavigationView.MenuItems>
 				<NavigationViewItem x:Name="NavAppsItem" Content="Apps" Tag="Apps" local:Loc.Key="Nav.Apps">
@@ -105,11 +137,30 @@
 					<RowDefinition Height="*" />
 				</Grid.RowDefinitions>
 
-				<InfoBar x:Name="StatusInfoBar" Grid.Row="0" IsOpen="False" Message="" Margin="28,12,28,0" />
+				<Grid Grid.Row="0" Margin="28,12,28,0">
+					<Grid.ColumnDefinitions>
+						<ColumnDefinition Width="*" />
+						<ColumnDefinition Width="10000*" MaxWidth="1000" />
+						<ColumnDefinition Width="*" />
+					</Grid.ColumnDefinitions>
+					<InfoBar x:Name="StatusInfoBar" Grid.Column="1" IsOpen="False" Message="" HorizontalAlignment="Stretch" />
+				</Grid>
 
-				<ScrollViewer x:Name="ContentScrollViewer" Grid.Row="1" Padding="28,16,28,28">
-					<StackPanel MaxWidth="760" HorizontalAlignment="Stretch" Spacing="16">
-						<TextBlock x:Name="PageTitleText" Text="Apps" Style="{ThemeResource TitleTextBlockStyle}" FontWeight="SemiBold" Margin="0,0,0,4" />
+				<ScrollViewer
+					x:Name="ContentScrollViewer"
+					Grid.Row="1"
+					HorizontalContentAlignment="Stretch"
+					HorizontalScrollMode="Disabled"
+					HorizontalScrollBarVisibility="Disabled"
+					Padding="28,16,28,28">
+					<Grid HorizontalAlignment="Stretch">
+						<Grid.ColumnDefinitions>
+							<ColumnDefinition Width="*" />
+							<ColumnDefinition Width="10000*" MaxWidth="1000" />
+							<ColumnDefinition Width="*" />
+						</Grid.ColumnDefinitions>
+						<StackPanel Grid.Column="1" HorizontalAlignment="Stretch" Spacing="16">
+							<TextBlock x:Name="PageTitleText" Text="Apps" Style="{ThemeResource TitleTextBlockStyle}" FontWeight="SemiBold" Margin="0,0,0,4" />
 
 						<!-- Apps Page -->
 						<StackPanel x:Name="AppsPage" Spacing="16" Visibility="Visible">
@@ -127,7 +178,7 @@
 
 							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<TextBlock Text="Blocked Executables" local:Loc.Key="Apps.BlockedExecutables" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-								<ListView x:Name="AppsListView" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MinHeight="60" MaxHeight="300" HorizontalAlignment="Stretch">
+								<ListView x:Name="AppsListView" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MinHeight="60" MaxHeight="440" HorizontalAlignment="Stretch">
 									<ListView.ItemTemplate>
 										<DataTemplate>
 											<Grid Padding="8,4">
@@ -153,7 +204,7 @@
 										<FontIcon Glyph="&#xEA18;" Foreground="Orange" FontSize="14"/>
 										<TextBlock Text="System Hardening Tools (Managed)" local:Loc.Key="Apps.SystemHardeningManaged" FontWeight="SemiBold" Foreground="Orange"/>
 									</StackPanel>
-									<ListView ItemsSource="{x:Bind SystemAppsList}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Height="160" HorizontalAlignment="Stretch">
+									<ListView ItemsSource="{x:Bind SystemAppsList}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Height="200" HorizontalAlignment="Stretch">
 										<ListView.ItemTemplate>
 											<DataTemplate x:DataType="core:AppLockRule">
 												<Grid Padding="8,4">
@@ -292,7 +343,7 @@
 								<TextBlock Text="Plug in a registered USB drive to bypass password prompts. Removing it immediately resets all unlock caches." local:Loc.Key="UsbKeys.Description" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 								<TextBlock x:Name="UsbStatusText" Text="No registered USB key connected." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 
-								<ListView x:Name="UsbKeysListView" ItemsSource="{x:Bind UsbKeysList}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MaxHeight="260" HorizontalAlignment="Stretch" Visibility="Collapsed">
+								<ListView x:Name="UsbKeysListView" ItemsSource="{x:Bind UsbKeysList}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MaxHeight="360" HorizontalAlignment="Stretch" Visibility="Collapsed">
 									<ListView.ItemTemplate>
 										<DataTemplate x:DataType="core:UsbKeyRule">
 											<Grid Padding="8,4">
@@ -432,7 +483,7 @@
 									</StackPanel>
 								</Grid>
 
-								<ListView ItemsSource="{x:Bind AuditLogs}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MinHeight="150" MaxHeight="360" HorizontalAlignment="Stretch">
+								<ListView ItemsSource="{x:Bind AuditLogs}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MinHeight="150" MaxHeight="480" HorizontalAlignment="Stretch">
 									<ListView.ItemTemplate>
 										<DataTemplate x:DataType="core:AuditLogEntry">
 											<StackPanel Padding="8,8" Spacing="4" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
@@ -545,7 +596,8 @@
 								<HyperlinkButton Content="View MIT License on GitHub" local:Loc.Key="About.LinkLicense" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/blob/main/LICENSE" Padding="4,4" />
 							</StackPanel>
 						</StackPanel>
-					</StackPanel>
+						</StackPanel>
+					</Grid>
 				</ScrollViewer>
 			</Grid>
 		</NavigationView>

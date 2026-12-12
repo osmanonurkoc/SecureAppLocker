@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="sh_tl" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3AC9F4"/>
+      <stop offset="100%" stop-color="#2BBBE9"/>
+    </linearGradient>
+    <linearGradient id="sh_tr" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E8CE0"/>
+      <stop offset="100%" stop-color="#077ED3"/>
+    </linearGradient>
+    <linearGradient id="sh_bl" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0276CF"/>
+      <stop offset="100%" stop-color="#0068BC"/>
+    </linearGradient>
+    <linearGradient id="sh_br" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#11559E"/>
+      <stop offset="100%" stop-color="#0D4A8C"/>
+    </linearGradient>
+  </defs>
+  <!-- Top-left quadrant -->
+  <path d="M12.05 1.45 C9.4 1.55 7.4 3.85 3.15 4.2 C2.55 4.25 2.15 4.7 2.15 5.3 L2.15 10.1 C2.15 10.55 2.18 11.0 2.24 11.45 L12.05 11.45 Z" fill="url(#sh_tl)"/>
+  <!-- Top-right quadrant -->
+  <path d="M12.0 1.45 C14.6 1.55 16.6 3.85 20.85 4.2 C21.45 4.25 21.85 4.7 21.85 5.3 L21.85 10.1 C21.85 10.55 21.82 11.0 21.76 11.45 L12.0 11.45 Z" fill="url(#sh_tr)"/>
+  <!-- Bottom-left quadrant -->
+  <path d="M2.24 11.4 C2.95 16.95 7.25 20.65 11.55 22.42 C11.72 22.49 11.88 22.53 12.05 22.54 L12.05 11.4 Z" fill="url(#sh_bl)"/>
+  <!-- Bottom-right quadrant -->
+  <path d="M21.76 11.4 C21.05 16.95 16.75 20.65 12.45 22.42 C12.28 22.49 12.12 22.53 12.0 22.54 L12.0 11.4 Z" fill="url(#sh_br)"/>
+</svg>

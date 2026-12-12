@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+  <defs>
+    <linearGradient id="lang_bg" gradientUnits="userSpaceOnUse" x1="1" y1="1" x2="19" y2="19">
+      <stop offset="0%" stop-color="#31C7EF" />
+      <stop offset="50%" stop-color="#22B3F4" />
+      <stop offset="100%" stop-color="#0E92FA" />
+    </linearGradient>
+    <linearGradient id="lang_grid" gradientUnits="userSpaceOnUse" x1="1" y1="1" x2="19" y2="19">
+      <stop offset="0%" stop-color="#8CE0FC" />
+      <stop offset="100%" stop-color="#6DC9FB" />
+    </linearGradient>
+  </defs>
+  <circle cx="10" cy="10" r="8.25" fill="url(#lang_bg)" />
+  <rect x="2.54" y="5.75" width="14.92" height="1.5" fill="url(#lang_grid)" />
+  <rect x="2.54" y="12.75" width="14.92" height="1.5" fill="url(#lang_grid)" />
+  <ellipse cx="10" cy="10" rx="3.55" ry="8.2" fill="none" stroke="url(#lang_grid)" stroke-width="1.5" />
+  <circle cx="10" cy="10" r="8.25" fill="none" stroke="url(#lang_grid)" stroke-width="1.5" />
+</svg>

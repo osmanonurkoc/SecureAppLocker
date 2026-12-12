@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="apps_blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#198CD3"/>
+      <stop offset="55%" stop-color="#127EC7"/>
+      <stop offset="100%" stop-color="#0B70BD"/>
+    </linearGradient>
+  </defs>
+  <!-- Top-left light grey tile -->
+  <path d="M3.4 2.6 L10.0 2.6 C10.99 2.6 11.8 3.41 11.8 4.4 L11.8 12.6 L1.6 12.6 L1.6 4.4 C1.6 3.41 2.41 2.6 3.4 2.6 Z" fill="#A8AAAF"/>
+  <!-- Bottom-left dark grey tile -->
+  <path d="M1.6 12.6 L11.8 12.6 L11.8 22.6 L3.4 22.6 C2.41 22.6 1.6 21.79 1.6 20.8 Z" fill="#57585D"/>
+  <!-- Bottom-right medium grey tile -->
+  <path d="M11.8 12.6 L20.0 12.6 C20.99 12.6 21.8 13.41 21.8 14.4 L21.8 20.8 C21.8 21.79 20.99 22.6 20.0 22.6 L11.8 22.6 Z" fill="#828487"/>
+  <!-- Top-right rotated 45 deg blue rounded square -->
+  <rect x="12.0" y="2.6" width="9.4" height="9.4" rx="1.8" transform="rotate(45 16.7 7.3)" fill="url(#apps_blue)"/>
+</svg>

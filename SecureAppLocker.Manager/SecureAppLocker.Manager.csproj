@@ -26,6 +26,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="Assets\Nav\*.png;Assets\Nav\*.svg;Assets\Nav\*.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="Assets\logo.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
