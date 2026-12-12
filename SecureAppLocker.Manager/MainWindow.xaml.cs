@@ -1826,7 +1826,7 @@ namespace SecureAppLocker.Manager
                 {
                     new TextBlock
                     {
-                        Text = LocalizationManager.T("UsbKeys.RegisterDialogDesc", "A hidden 256-bit key file (.salkey) will be written to the selected USB drive and bound to its hardware ID and Volume GUID."),
+                        Text = LocalizationManager.T("UsbKeys.RegisterDialogDesc", "A hidden 256-bit key entry (.salkeys) will be added to the selected USB drive and bound to this PC's hardware ID and Volume GUID. Existing keys for other PCs are preserved."),
                         TextWrapping = TextWrapping.Wrap,
                         FontSize = 12
                     },
@@ -1852,7 +1852,12 @@ namespace SecureAppLocker.Manager
 
             try
             {
-                var newRule = UsbKeyHelper.ProvisionUsbKey(chosenDrive, labelBox.Text);
+                var replacedIds = _config.UsbKeys
+                    .Where(k => k.VolumeGuid.Equals(chosenDrive.VolumeGuid, StringComparison.OrdinalIgnoreCase))
+                    .Select(k => k.Id)
+                    .ToList();
+
+                var newRule = UsbKeyHelper.ProvisionUsbKey(chosenDrive, labelBox.Text, replacedIds);
 
                 _config.UsbKeys.RemoveAll(k => k.VolumeGuid.Equals(newRule.VolumeGuid, StringComparison.OrdinalIgnoreCase));
                 _config.UsbKeys.Add(newRule);
@@ -1875,13 +1880,55 @@ namespace SecureAppLocker.Manager
         {
             if (sender is Button btn && btn.Tag is UsbKeyRule keyRule)
             {
+                bool deleteLegacyFile = false;
+                bool hasLegacyFile = await Task.Run(() => UsbKeyHelper.HasLegacyKeyFileOnDrive(keyRule.VolumeGuid));
+
+                if (hasLegacyFile)
+                {
+                    var deleteLegacyCheck = new CheckBox
+                    {
+                        Content = LocalizationManager.T("UsbKeys.DeleteLegacyCheck", "Also delete the legacy .salkey file from the USB drive"),
+                        IsChecked = false
+                    };
+
+                    var stackPanel = new StackPanel
+                    {
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock
+                            {
+                                Text = LocalizationManager.F("UsbKeys.RevokeLegacyPrompt", "Revoke USB key '{0}' on this PC? Only delete the legacy .salkey file if no older SecureAppLocker installation uses it.", keyRule.Label),
+                                TextWrapping = TextWrapping.Wrap
+                            },
+                            deleteLegacyCheck
+                        }
+                    };
+
+                    var dialog = new ContentDialog
+                    {
+                        Title = LocalizationManager.T("UsbKeys.RevokeDialogTitle", "Revoke USB Key"),
+                        Content = stackPanel,
+                        PrimaryButtonText = LocalizationManager.T("UsbKeys.RevokeAction", "Revoke"),
+                        CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
+                        DefaultButton = ContentDialogButton.Primary,
+                        XamlRoot = this.Content.XamlRoot
+                    };
+
+                    var result = await dialog.ShowAsync();
+                    if (result != ContentDialogResult.Primary)
+                        return;
+
+                    deleteLegacyFile = deleteLegacyCheck.IsChecked == true;
+                }
+
                 _config.UsbKeys.RemoveAll(k => k.Id == keyRule.Id || k.VolumeGuid.Equals(keyRule.VolumeGuid, StringComparison.OrdinalIgnoreCase));
                 UsbKeysList.Remove(keyRule);
 
                 if (UsbKeysListView != null)
                     UsbKeysListView.Visibility = UsbKeysList.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-                await Task.Run(() => UsbKeyHelper.TryRemoveKeyFileFromDrive(keyRule.VolumeGuid));
+                await Task.Run(() => UsbKeyHelper.TryRemoveKeyEntryFromDrive(keyRule.VolumeGuid, keyRule.Id, deleteLegacyFile));
                 await SaveConfigAndNotifyAsync(LocalizationManager.F("UsbKeys.RevokedMsg", "USB key '{0}' revoked.", keyRule.Label));
                 RefreshUsbStatusAsync();
             }

@@ -4,6 +4,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SecureAppLocker.Core
 {
@@ -19,7 +21,33 @@ namespace SecureAppLocker.Core
     public static class UsbKeyHelper
     {
         public const string KeyFileName = ".salkey";
+        public const string KeyringFileName = ".salkeys";
         private const int KeySizeBytes = 32;
+
+        private static readonly JsonSerializerOptions KeyringJsonOptions = new()
+        {
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+
+        private sealed class UsbKeyringFile
+        {
+            [JsonPropertyName("version")]
+            public int Version { get; set; } = 1;
+
+            [JsonPropertyName("entries")]
+            public List<UsbKeyringEntry> Entries { get; set; } = new();
+        }
+
+        private sealed class UsbKeyringEntry
+        {
+            [JsonPropertyName("id")]
+            public string Id { get; set; } = string.Empty;
+
+            [JsonPropertyName("key")]
+            public string Key { get; set; } = string.Empty;
+        }
 
         private const uint FileShareRead = 0x00000001;
         private const uint FileShareWrite = 0x00000002;
@@ -137,25 +165,35 @@ namespace SecureAppLocker.Core
             return result;
         }
 
-        public static UsbKeyRule ProvisionUsbKey(UsbDriveInfo drive, string customLabel)
+        public static UsbKeyRule ProvisionUsbKey(UsbDriveInfo drive, string customLabel, IEnumerable<string>? replacedRuleIds = null)
         {
             byte[] keyBytes = RandomNumberGenerator.GetBytes(KeySizeBytes);
-            string keyFilePath = Path.Combine(drive.RootPath, KeyFileName);
+            string ruleId = Guid.NewGuid().ToString("N");
+            string keyringPath = Path.Combine(drive.RootPath, KeyringFileName);
 
-            if (File.Exists(keyFilePath))
+            var keyring = TryReadKeyring(keyringPath) ?? new UsbKeyringFile();
+            keyring.Entries ??= new List<UsbKeyringEntry>();
+
+            if (replacedRuleIds != null)
             {
-                File.SetAttributes(keyFilePath, FileAttributes.Normal);
+                var toRemove = new HashSet<string>(replacedRuleIds, StringComparer.OrdinalIgnoreCase);
+                keyring.Entries.RemoveAll(e => string.IsNullOrWhiteSpace(e.Id) || toRemove.Contains(e.Id));
             }
 
-            File.WriteAllBytes(keyFilePath, keyBytes);
-            File.SetAttributes(keyFilePath, FileAttributes.Hidden | FileAttributes.System);
+            keyring.Entries.Add(new UsbKeyringEntry
+            {
+                Id = ruleId,
+                Key = Convert.ToBase64String(keyBytes)
+            });
+
+            WriteKeyring(keyringPath, keyring);
 
             string hash = ComputeKeyHash(keyBytes, drive.HardwareId, drive.VolumeGuid);
             string label = string.IsNullOrWhiteSpace(customLabel) ? drive.DisplayName : customLabel.Trim();
 
             return new UsbKeyRule
             {
-                Id = Guid.NewGuid().ToString("N"),
+                Id = ruleId,
                 Label = label,
                 HardwareId = drive.HardwareId,
                 VolumeGuid = drive.VolumeGuid,
@@ -164,7 +202,24 @@ namespace SecureAppLocker.Core
             };
         }
 
-        public static void TryRemoveKeyFileFromDrive(string volumeGuid)
+        public static bool HasLegacyKeyFileOnDrive(string volumeGuid)
+        {
+            if (string.IsNullOrWhiteSpace(volumeGuid))
+                return false;
+
+            foreach (var drive in GetConnectedUsbDrives())
+            {
+                if (!drive.VolumeGuid.Equals(volumeGuid, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string legacyPath = Path.Combine(drive.RootPath, KeyFileName);
+                return File.Exists(legacyPath);
+            }
+
+            return false;
+        }
+
+        public static void TryRemoveKeyEntryFromDrive(string volumeGuid, string ruleId, bool deleteLegacyFile = false)
         {
             if (string.IsNullOrWhiteSpace(volumeGuid))
                 return;
@@ -176,11 +231,26 @@ namespace SecureAppLocker.Core
 
                 try
                 {
-                    string keyFilePath = Path.Combine(drive.RootPath, KeyFileName);
-                    if (File.Exists(keyFilePath))
+                    if (!string.IsNullOrWhiteSpace(ruleId))
                     {
-                        File.SetAttributes(keyFilePath, FileAttributes.Normal);
-                        File.Delete(keyFilePath);
+                        string keyringPath = Path.Combine(drive.RootPath, KeyringFileName);
+                        var keyring = TryReadKeyring(keyringPath);
+                        if (keyring != null)
+                        {
+                            int removed = keyring.Entries.RemoveAll(e =>
+                                string.IsNullOrWhiteSpace(e.Id) ||
+                                e.Id.Equals(ruleId, StringComparison.OrdinalIgnoreCase));
+
+                            if (removed > 0)
+                            {
+                                WriteKeyring(keyringPath, keyring);
+                            }
+                        }
+                    }
+
+                    if (deleteLegacyFile)
+                    {
+                        TryDeleteFile(Path.Combine(drive.RootPath, KeyFileName));
                     }
                 }
                 catch
@@ -209,27 +279,63 @@ namespace SecureAppLocker.Core
 
             foreach (var drive in GetConnectedUsbDrives())
             {
-                string candidatePath = Path.Combine(drive.RootPath, KeyFileName);
-                if (!File.Exists(candidatePath))
-                    continue;
-
-                byte[]? keyBytes = TryReadKeyFile(candidatePath);
-                if (keyBytes == null)
-                    continue;
-
+                var matchingRules = new List<UsbKeyRule>();
                 foreach (var rule in keyList)
                 {
-                    if (!drive.VolumeGuid.Equals(rule.VolumeGuid, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                    if (drive.VolumeGuid.Equals(rule.VolumeGuid, StringComparison.OrdinalIgnoreCase) &&
+                        drive.HardwareId.Equals(rule.HardwareId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchingRules.Add(rule);
+                    }
+                }
 
-                    if (!drive.HardwareId.Equals(rule.HardwareId, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                if (matchingRules.Count == 0)
+                    continue;
 
-                    string computedHash = ComputeKeyHash(keyBytes, drive.HardwareId, drive.VolumeGuid);
+                string keyringPath = Path.Combine(drive.RootPath, KeyringFileName);
+                var keyring = TryReadKeyring(keyringPath);
+                if (keyring != null && keyring.Entries.Count > 0)
+                {
+                    foreach (var rule in matchingRules)
+                    {
+                        if (string.IsNullOrWhiteSpace(rule.Id))
+                            continue;
+
+                        foreach (var entry in keyring.Entries)
+                        {
+                            if (!entry.Id.Equals(rule.Id, StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            byte[]? entryKeyBytes = TryDecodeKeyBytes(entry.Key);
+                            if (entryKeyBytes == null)
+                                continue;
+
+                            string computedHash = ComputeKeyHash(entryKeyBytes, drive.HardwareId, drive.VolumeGuid);
+                            if (VerifyHashConstantTime(computedHash, rule.KeyHash))
+                            {
+                                matchedRule = rule;
+                                keyFilePath = keyringPath;
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                string legacyPath = Path.Combine(drive.RootPath, KeyFileName);
+                if (!File.Exists(legacyPath))
+                    continue;
+
+                byte[]? legacyKeyBytes = TryReadKeyFile(legacyPath);
+                if (legacyKeyBytes == null)
+                    continue;
+
+                foreach (var rule in matchingRules)
+                {
+                    string computedHash = ComputeKeyHash(legacyKeyBytes, drive.HardwareId, drive.VolumeGuid);
                     if (VerifyHashConstantTime(computedHash, rule.KeyHash))
                     {
                         matchedRule = rule;
-                        keyFilePath = candidatePath;
+                        keyFilePath = legacyPath;
                         return true;
                     }
                 }
@@ -260,6 +366,76 @@ namespace SecureAppLocker.Core
                 byte[] buffer = new byte[KeySizeBytes];
                 fs.ReadExactly(buffer);
                 return buffer;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static UsbKeyringFile? TryReadKeyring(string path)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                    return null;
+
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(fs, Encoding.UTF8);
+                string json = reader.ReadToEnd();
+                if (string.IsNullOrWhiteSpace(json))
+                    return null;
+
+                var keyring = JsonSerializer.Deserialize<UsbKeyringFile>(json, KeyringJsonOptions);
+                return keyring?.Entries != null ? keyring : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void WriteKeyring(string keyringPath, UsbKeyringFile keyring)
+        {
+            if (keyring.Entries == null || keyring.Entries.Count == 0)
+            {
+                TryDeleteFile(keyringPath);
+                return;
+            }
+
+            string json = JsonSerializer.Serialize(keyring, KeyringJsonOptions);
+            string tempPath = keyringPath + ".tmp";
+
+            TryDeleteFile(tempPath);
+            File.WriteAllText(tempPath, json, Encoding.UTF8);
+
+            if (File.Exists(keyringPath))
+            {
+                File.SetAttributes(keyringPath, FileAttributes.Normal);
+            }
+
+            File.Move(tempPath, keyringPath, overwrite: true);
+            File.SetAttributes(keyringPath, FileAttributes.Hidden | FileAttributes.System);
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            if (!File.Exists(path))
+                return;
+
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+        }
+
+        private static byte[]? TryDecodeKeyBytes(string? base64)
+        {
+            if (string.IsNullOrWhiteSpace(base64))
+                return null;
+
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(base64);
+                return bytes.Length == KeySizeBytes ? bytes : null;
             }
             catch
             {
