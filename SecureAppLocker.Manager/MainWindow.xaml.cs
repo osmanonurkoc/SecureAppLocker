@@ -5,7 +5,9 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
+using System.Threading;
 using System.Text.RegularExpressions;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -32,7 +34,11 @@ namespace SecureAppLocker.Manager
         private bool _isPopulatingLanguages;
         private string _currentPageTag = "Apps";
         public ObservableCollection<AppLockRule> AppsList { get; set; } = new ObservableCollection<AppLockRule>();
+        public ObservableCollection<AppLockListItem> FilteredAppsList { get; } = new ObservableCollection<AppLockListItem>();
         public ObservableCollection<AppLockRule> SystemAppsList { get; set; } = new ObservableCollection<AppLockRule>();
+        public ObservableCollection<AppLockListItem> SystemAppItems { get; } = new ObservableCollection<AppLockListItem>();
+        private readonly Dictionary<AppLockRule, AppLockListItem> _appItemMap = new();
+        private Dictionary<string, string>? _startMenuPathCache;
         public ObservableCollection<AuditLogEntry> AuditLogs { get; set; } = new ObservableCollection<AuditLogEntry>();
         public ObservableCollection<string> TrustedParentsList { get; set; } = new ObservableCollection<string>();
         public ObservableCollection<TrustedCommandRule> TrustedCommandsList { get; set; } = new ObservableCollection<TrustedCommandRule>();
@@ -74,7 +80,7 @@ namespace SecureAppLocker.Manager
             appWindow.SetIcon("Assets\\logo.ico");
 
             this.SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
-            AppsListView.ItemsSource = AppsList;
+            AppsListView.ItemsSource = FilteredAppsList;
             MainNavView.SelectedItem = NavAppsItem;
             ApplyNavigationIcons();
             
@@ -87,6 +93,7 @@ namespace SecureAppLocker.Manager
 
             LoadConfiguration();
             this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
+            UpdateAppsSearchLocalization();
             UpdatePageTitle();
             LoadAboutInfo();
             RefreshUpdateStatusText();
@@ -449,6 +456,7 @@ namespace SecureAppLocker.Manager
 
             AppsList.Clear();
             SystemAppsList.Clear();
+            _appItemMap.Clear();
 
             foreach (var app in _config.ProtectedApps)
             {
@@ -457,6 +465,10 @@ namespace SecureAppLocker.Manager
                 else
                     AppsList.Add(app);
             }
+
+            RebuildSystemAppItems();
+            RefreshFilteredAppsList();
+            _ = ResolveAndLoadAppIconsAsync(AppsList.Concat(SystemAppsList).ToList());
 
             TrustedParentsList.Clear();
             foreach (var p in _config.TrustedParents) TrustedParentsList.Add(p);
@@ -1024,6 +1036,7 @@ namespace SecureAppLocker.Manager
             DispatcherQueue.TryEnqueue(() =>
             {
                 this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
+                UpdateAppsSearchLocalization();
                 UpdatePageTitle();
                 LoadAboutInfo();
                 RefreshUpdateStatusText();
@@ -1384,13 +1397,19 @@ namespace SecureAppLocker.Manager
 
                     if (!isDuplicate)
                     {
-                        AppsList.Add(new AppLockRule 
-                        { 
-                            Name = fileName, 
-                            OriginalFileName = originalName, 
-                            ProductName = productName, 
-                            IsEnabled = true 
-                        });
+                        var newRule = new AppLockRule
+                        {
+                            Name = fileName,
+                            OriginalFileName = originalName,
+                            ProductName = productName,
+                            ExecutablePath = filePath,
+                            IsEnabled = true
+                        };
+                        AppsList.Add(newRule);
+                        if (AppsSearchBox != null && !string.IsNullOrEmpty(AppsSearchBox.Text))
+                            AppsSearchBox.Text = string.Empty;
+                        RefreshFilteredAppsList();
+                        _ = ResolveAndLoadAppIconsAsync(new[] { newRule });
                     }
                     else
                     {
@@ -1436,8 +1455,9 @@ namespace SecureAppLocker.Manager
             var visibleItems = new ObservableCollection<StartMenuPickerItem>();
             var allItems = new List<StartMenuPickerItem>(scannedEntries.Count);
 
-            var searchBox = new TextBox
+            var searchBox = new AutoSuggestBox
             {
+                QueryIcon = new SymbolIcon(Symbol.Find),
                 PlaceholderText = LocalizationManager.T("Apps.SearchPlaceholder", "Search applications..."),
                 Margin = new Thickness(0, 0, 0, 8)
             };
@@ -1447,7 +1467,7 @@ namespace SecureAppLocker.Manager
                 ItemsSource = visibleItems,
                 ItemTemplate = (DataTemplate)MainRootGrid.Resources["StartMenuItemTemplate"],
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 360,
+                Height = 380,
                 BorderThickness = new Thickness(1),
                 BorderBrush = AppsListView.BorderBrush,
                 CornerRadius = new CornerRadius(8)
@@ -1455,7 +1475,7 @@ namespace SecureAppLocker.Manager
 
             var container = new StackPanel
             {
-                Width = 340,
+                Width = 400,
                 Children = { searchBox, listView }
             };
 
@@ -1521,23 +1541,38 @@ namespace SecureAppLocker.Manager
             RefreshFilteredList(string.Empty);
             searchBox.TextChanged += (s, args) => RefreshFilteredList(searchBox.Text);
 
+            using var iconCts = new CancellationTokenSource();
+            _ = LoadPickerIconsAsync(allItems, iconCts.Token);
+
             var result = await dialog.ShowAsync();
+            iconCts.Cancel();
             if (result != ContentDialogResult.Primary)
                 return;
 
             int addedCount = 0;
             int duplicateCount = 0;
+            var addedRules = new List<AppLockRule>();
 
             foreach (var item in allItems.Where(x => x.IsSelected == true))
             {
-                if (TryAddExecutableToList(item.ExecutablePath))
+                if (TryAddExecutableToList(item.ExecutablePath, out var newRule) && newRule != null)
+                {
                     addedCount++;
+                    addedRules.Add(newRule);
+                }
                 else
+                {
                     duplicateCount++;
+                }
             }
 
             if (addedCount > 0)
             {
+                if (AppsSearchBox != null && !string.IsNullOrEmpty(AppsSearchBox.Text))
+                    AppsSearchBox.Text = string.Empty;
+                RefreshFilteredAppsList();
+                _ = ResolveAndLoadAppIconsAsync(addedRules);
+
                 string msg = addedCount == 1
                     ? LocalizationManager.T("Apps.AddedSingle", "1 application added. Click 'Save Configuration' to apply.")
                     : LocalizationManager.F("Apps.AddedMultiple", "{0} applications added. Click 'Save Configuration' to apply.", addedCount);
@@ -1549,8 +1584,159 @@ namespace SecureAppLocker.Manager
             }
         }
 
-        private bool TryAddExecutableToList(string filePath)
+        private void UpdateAppsSearchLocalization()
         {
+            if (AppsSearchBox != null)
+            {
+                AppsSearchBox.PlaceholderText = LocalizationManager.T("Apps.SearchBlockedPlaceholder", "Search blocked apps...");
+            }
+            if (AppsEmptySearchText != null)
+            {
+                AppsEmptySearchText.Text = LocalizationManager.T("Apps.NoSearchResults", "No matching applications found.");
+            }
+        }
+
+        private void AppsSearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+        {
+            RefreshFilteredAppsList();
+        }
+
+        private AppLockListItem GetOrCreateAppItem(AppLockRule rule)
+        {
+            if (!_appItemMap.TryGetValue(rule, out var item))
+            {
+                item = new AppLockListItem(rule);
+                if (AppIconHelper.TryGetCachedImage(rule.ExecutablePath, out var cachedIcon) && cachedIcon != null)
+                {
+                    item.Icon = cachedIcon;
+                }
+                _appItemMap[rule] = item;
+            }
+
+            return item;
+        }
+
+        private void RebuildSystemAppItems()
+        {
+            SystemAppItems.Clear();
+            foreach (var rule in SystemAppsList)
+            {
+                SystemAppItems.Add(GetOrCreateAppItem(rule));
+            }
+        }
+
+        private void RefreshFilteredAppsList()
+        {
+            string query = AppsSearchBox?.Text?.Trim() ?? string.Empty;
+            FilteredAppsList.Clear();
+
+            foreach (var rule in AppsList)
+            {
+                if (!string.IsNullOrEmpty(query) &&
+                    !rule.Name.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                    !rule.ProductName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                    !rule.OriginalFileName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                FilteredAppsList.Add(GetOrCreateAppItem(rule));
+            }
+
+            bool showNoSearchResults = AppsList.Count > 0 && FilteredAppsList.Count == 0;
+            if (AppsListView != null)
+                AppsListView.Visibility = showNoSearchResults ? Visibility.Collapsed : Visibility.Visible;
+            if (AppsEmptySearchBorder != null)
+                AppsEmptySearchBorder.Visibility = showNoSearchResults ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async Task ResolveAndLoadAppIconsAsync(IReadOnlyList<AppLockRule> rules)
+        {
+            if (rules.Count == 0)
+                return;
+
+            bool needsFallbackLookup = rules.Any(r => string.IsNullOrWhiteSpace(r.ExecutablePath) || !File.Exists(r.ExecutablePath));
+
+            Dictionary<string, string>? startMenuMap = _startMenuPathCache;
+            Dictionary<string, string>? runningMap = null;
+
+            if (needsFallbackLookup)
+            {
+                if (startMenuMap == null)
+                {
+                    try
+                    {
+                        var entries = await StartMenuScanner.ScanAsync(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                        var built = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var entry in entries)
+                        {
+                            if (!string.IsNullOrWhiteSpace(entry.ExecutableName) &&
+                                !string.IsNullOrWhiteSpace(entry.ExecutablePath) &&
+                                !built.ContainsKey(entry.ExecutableName))
+                            {
+                                built[entry.ExecutableName] = entry.ExecutablePath;
+                            }
+                        }
+                        _startMenuPathCache = built;
+                        startMenuMap = built;
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                runningMap = await Task.Run(AppIconHelper.SnapshotRunningProcessPaths);
+            }
+
+            foreach (var rule in rules)
+            {
+                string? resolvedPath = await Task.Run(() => AppIconHelper.ResolveExecutablePath(rule, startMenuMap, runningMap));
+                if (string.IsNullOrWhiteSpace(resolvedPath))
+                    continue;
+
+                if (!string.Equals(rule.ExecutablePath, resolvedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    rule.ExecutablePath = resolvedPath;
+                }
+
+                var icon = await AppIconHelper.GetIconAsync(resolvedPath, DispatcherQueue);
+                if (icon != null && _appItemMap.TryGetValue(rule, out var item))
+                {
+                    item.Icon = icon;
+                }
+            }
+        }
+
+        private async Task LoadPickerIconsAsync(IReadOnlyList<StartMenuPickerItem> items, CancellationToken ct)
+        {
+            foreach (var item in items)
+            {
+                if (ct.IsCancellationRequested)
+                    return;
+
+                if (item.IsHeader || string.IsNullOrWhiteSpace(item.ExecutablePath))
+                    continue;
+
+                if (AppIconHelper.TryGetCachedImage(item.ExecutablePath, out var cached) && cached != null)
+                {
+                    item.Icon = cached;
+                    continue;
+                }
+
+                var icon = await AppIconHelper.GetIconAsync(item.ExecutablePath, DispatcherQueue);
+                if (ct.IsCancellationRequested)
+                    return;
+
+                if (icon != null)
+                {
+                    item.Icon = icon;
+                }
+            }
+        }
+
+        private bool TryAddExecutableToList(string filePath, out AppLockRule? addedRule)
+        {
+            addedRule = null;
             try
             {
                 string fileName = System.IO.Path.GetFileName(filePath);
@@ -1581,13 +1767,15 @@ namespace SecureAppLocker.Manager
                 if (isDuplicate)
                     return false;
 
-                AppsList.Add(new AppLockRule
+                addedRule = new AppLockRule
                 {
                     Name = fileName,
                     OriginalFileName = originalName,
                     ProductName = productName,
+                    ExecutablePath = filePath,
                     IsEnabled = true
-                });
+                };
+                AppsList.Add(addedRule);
 
                 return true;
             }
@@ -1599,9 +1787,21 @@ namespace SecureAppLocker.Manager
 
         private void RemoveApp_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button btn && btn.Tag is AppLockRule appRule)
+            if (sender is Button btn)
             {
-                AppsList.Remove(appRule);
+                AppLockRule? rule = btn.Tag switch
+                {
+                    AppLockListItem item => item.Rule,
+                    AppLockRule r => r,
+                    _ => null
+                };
+
+                if (rule != null)
+                {
+                    AppsList.Remove(rule);
+                    _appItemMap.Remove(rule);
+                    RefreshFilteredAppsList();
+                }
             }
         }
 
@@ -1619,6 +1819,8 @@ namespace SecureAppLocker.Manager
             if (_config == null || HardeningSwitch == null || SystemToolsContainer == null) return;
 
             bool isEnabled = HardeningSwitch.IsOn;
+            foreach (var oldSys in SystemAppsList)
+                _appItemMap.Remove(oldSys);
             SystemAppsList.Clear();
 
             if (isEnabled)
@@ -1627,6 +1829,7 @@ namespace SecureAppLocker.Manager
                 foreach (var dup in duplicates)
                 {
                     AppsList.Remove(dup);
+                    _appItemMap.Remove(dup);
                 }
 
                 foreach (var tool in _systemTools)
@@ -1639,6 +1842,11 @@ namespace SecureAppLocker.Manager
                     });
                 }
             }
+
+            RebuildSystemAppItems();
+            RefreshFilteredAppsList();
+            if (isEnabled)
+                _ = ResolveAndLoadAppIconsAsync(SystemAppsList.ToList());
 
             SystemToolsContainer.Visibility = isEnabled ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2142,7 +2350,8 @@ namespace SecureAppLocker.Manager
                         Name = name,
                         IsEnabled = app.IsEnabled,
                         OriginalFileName = (app.OriginalFileName ?? string.Empty).Trim(),
-                        ProductName = (app.ProductName ?? string.Empty).Trim()
+                        ProductName = (app.ProductName ?? string.Empty).Trim(),
+                        ExecutablePath = (app.ExecutablePath ?? string.Empty).Trim()
                     };
 
                     if (backup.SystemHardeningEnabled && IsSystemToolRule(clean))
@@ -2779,10 +2988,75 @@ namespace SecureAppLocker.Manager
         }
     }
 
-    public sealed class StartMenuPickerItem
+    public sealed class AppLockListItem : INotifyPropertyChanged
+    {
+        private Microsoft.UI.Xaml.Media.ImageSource? _icon;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public AppLockRule Rule { get; }
+        public string Name => Rule.Name;
+
+        public string Subtitle
+        {
+            get
+            {
+                if (string.IsNullOrWhiteSpace(Rule.ProductName))
+                    return string.Empty;
+
+                string bareName = Path.GetFileNameWithoutExtension(Rule.Name);
+                return Rule.ProductName.Equals(bareName, StringComparison.OrdinalIgnoreCase)
+                    ? string.Empty
+                    : Rule.ProductName;
+            }
+        }
+
+        public Visibility SubtitleVisibility => string.IsNullOrWhiteSpace(Subtitle) ? Visibility.Collapsed : Visibility.Visible;
+
+        public bool IsEnabled
+        {
+            get => Rule.IsEnabled;
+            set
+            {
+                if (Rule.IsEnabled != value)
+                {
+                    Rule.IsEnabled = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsEnabled)));
+                }
+            }
+        }
+
+        public Microsoft.UI.Xaml.Media.ImageSource? Icon
+        {
+            get => _icon;
+            set
+            {
+                if (!ReferenceEquals(_icon, value))
+                {
+                    _icon = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Icon)));
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconVisibility)));
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FallbackIconVisibility)));
+                }
+            }
+        }
+
+        public Visibility IconVisibility => _icon != null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility FallbackIconVisibility => _icon == null ? Visibility.Visible : Visibility.Collapsed;
+
+        public AppLockListItem(AppLockRule rule)
+        {
+            Rule = rule;
+        }
+    }
+
+    public sealed class StartMenuPickerItem : INotifyPropertyChanged
     {
         private readonly Action? _onSelectionChanged;
         private bool? _isSelected = false;
+        private Microsoft.UI.Xaml.Media.ImageSource? _icon;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
 
         public bool IsHeader { get; }
         public bool IsUtility { get; }
@@ -2793,6 +3067,24 @@ namespace SecureAppLocker.Manager
         public Visibility HeaderVisibility => IsHeader ? Visibility.Visible : Visibility.Collapsed;
         public Visibility ItemVisibility => IsHeader ? Visibility.Collapsed : Visibility.Visible;
 
+        public Microsoft.UI.Xaml.Media.ImageSource? Icon
+        {
+            get => _icon;
+            set
+            {
+                if (!ReferenceEquals(_icon, value))
+                {
+                    _icon = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Icon)));
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconVisibility)));
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FallbackIconVisibility)));
+                }
+            }
+        }
+
+        public Visibility IconVisibility => _icon != null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility FallbackIconVisibility => _icon == null ? Visibility.Visible : Visibility.Collapsed;
+
         public bool? IsSelected
         {
             get => _isSelected;
@@ -2801,6 +3093,7 @@ namespace SecureAppLocker.Manager
                 if (_isSelected != value)
                 {
                     _isSelected = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
                     _onSelectionChanged?.Invoke();
                 }
             }

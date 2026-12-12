@@ -94,6 +94,8 @@
     "Apps.AddedSingle": "1 application added. Click 'Save Configuration' to apply.",
     "Apps.AddedMultiple": "{0} applications added. Click 'Save Configuration' to apply.",
     "Apps.SelectedAlreadyInList": "Selected applications are already in the protection list.",
+    "Apps.SearchBlockedPlaceholder": "Search blocked apps...",
+    "Apps.NoSearchResults": "No matching applications found.",
 
     "Protection.MasterSwitch": "Master Protection Switch",
     "Protection.MasterSwitchDesc": "Arm or disarm all configured application locks globally.",

@@ -18,10 +18,20 @@
 						<TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding DisplayName}"/>
 					</StackPanel>
 					<CheckBox HorizontalAlignment="Stretch" IsChecked="{Binding IsSelected, Mode=TwoWay}" MinWidth="0" Visibility="{Binding ItemVisibility}">
-						<StackPanel Spacing="1">
-							<TextBlock FontSize="13" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"/>
-							<TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding ExecutableName}" TextTrimming="CharacterEllipsis"/>
-						</StackPanel>
+						<Grid ColumnSpacing="10" VerticalAlignment="Center">
+							<Grid.ColumnDefinitions>
+								<ColumnDefinition Width="Auto"/>
+								<ColumnDefinition Width="*"/>
+							</Grid.ColumnDefinitions>
+							<Grid Grid.Column="0" Width="24" Height="24" VerticalAlignment="Center">
+								<FontIcon Glyph="&#xECAA;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{Binding FallbackIconVisibility}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+								<Image Source="{Binding Icon}" Width="24" Height="24" Stretch="Uniform" Visibility="{Binding IconVisibility}"/>
+							</Grid>
+							<StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+								<TextBlock FontSize="13" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"/>
+								<TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding ExecutableName}" TextTrimming="CharacterEllipsis"/>
+							</StackPanel>
+						</Grid>
 					</CheckBox>
 				</Grid>
 			</DataTemplate>
@@ -178,24 +188,41 @@
 
 							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<TextBlock Text="Blocked Executables" local:Loc.Key="Apps.BlockedExecutables" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-								<ListView x:Name="AppsListView" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MinHeight="60" MaxHeight="440" HorizontalAlignment="Stretch">
+								<AutoSuggestBox
+									x:Name="AppsSearchBox"
+									QueryIcon="Find"
+									PlaceholderText="Search blocked apps..."
+									TextChanged="AppsSearchBox_TextChanged"
+									HorizontalAlignment="Stretch" />
+								<ListView x:Name="AppsListView" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" MinHeight="60" MaxHeight="440" HorizontalAlignment="Stretch">
 									<ListView.ItemTemplate>
 										<DataTemplate>
-											<Grid Padding="8,4">
+											<Grid Padding="8,6" ColumnSpacing="12">
 												<Grid.ColumnDefinitions>
+													<ColumnDefinition Width="Auto"/>
 													<ColumnDefinition Width="*"/>
 													<ColumnDefinition Width="Auto"/>
 													<ColumnDefinition Width="Auto"/>
 												</Grid.ColumnDefinitions>
-												<TextBlock FontSize="14" Text="{Binding Name}" VerticalAlignment="Center"/>
-												<ToggleSwitch Grid.Column="1" MinWidth="0" HorizontalAlignment="Right" IsOn="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,12,0" OffContent="" OnContent="" VerticalAlignment="Center"/>
-												<Button Background="Transparent" Click="RemoveApp_Click" Grid.Column="2" Padding="4" Tag="{Binding}" ToolTipService.ToolTip="Remove App" local:Loc.Tooltip="Apps.RemoveTooltip" VerticalAlignment="Center">
+												<Grid Grid.Column="0" Width="24" Height="24" VerticalAlignment="Center">
+													<FontIcon Glyph="&#xECAA;" FontSize="18" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{Binding FallbackIconVisibility}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+													<Image Source="{Binding Icon}" Width="24" Height="24" Stretch="Uniform" Visibility="{Binding IconVisibility}"/>
+												</Grid>
+												<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+													<TextBlock FontSize="14" Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+													<TextBlock FontSize="11" Text="{Binding Subtitle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" Visibility="{Binding SubtitleVisibility}"/>
+												</StackPanel>
+												<ToggleSwitch Grid.Column="2" MinWidth="0" HorizontalAlignment="Right" IsOn="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,4,0" OffContent="" OnContent="" VerticalAlignment="Center"/>
+												<Button Background="Transparent" Click="RemoveApp_Click" Grid.Column="3" Padding="4" Tag="{Binding}" ToolTipService.ToolTip="Remove App" local:Loc.Tooltip="Apps.RemoveTooltip" VerticalAlignment="Center">
 													<FontIcon FontSize="16" Glyph="&#xE74D;"/>
 												</Button>
 											</Grid>
 										</DataTemplate>
 									</ListView.ItemTemplate>
 								</ListView>
+								<Border x:Name="AppsEmptySearchBorder" Visibility="Collapsed" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="16,18">
+									<TextBlock x:Name="AppsEmptySearchText" Text="No matching applications found." FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+								</Border>
 
 								<!-- System Hardening Tools Container -->
 								<StackPanel x:Name="SystemToolsContainer" Visibility="Collapsed" Margin="0,8,0,8">
@@ -204,11 +231,19 @@
 										<FontIcon Glyph="&#xEA18;" Foreground="Orange" FontSize="14"/>
 										<TextBlock Text="System Hardening Tools (Managed)" local:Loc.Key="Apps.SystemHardeningManaged" FontWeight="SemiBold" Foreground="Orange"/>
 									</StackPanel>
-									<ListView ItemsSource="{x:Bind SystemAppsList}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Height="200" HorizontalAlignment="Stretch">
+									<ListView ItemsSource="{x:Bind SystemAppItems}" SelectionMode="None" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Height="200" HorizontalAlignment="Stretch">
 										<ListView.ItemTemplate>
-											<DataTemplate x:DataType="core:AppLockRule">
-												<Grid Padding="8,4">
-													<TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+											<DataTemplate x:DataType="local:AppLockListItem">
+												<Grid Padding="8,5" ColumnSpacing="10">
+													<Grid.ColumnDefinitions>
+														<ColumnDefinition Width="Auto"/>
+														<ColumnDefinition Width="*"/>
+													</Grid.ColumnDefinitions>
+													<Grid Grid.Column="0" Width="20" Height="20" VerticalAlignment="Center">
+														<FontIcon Glyph="&#xECAA;" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind FallbackIconVisibility, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+														<Image Source="{x:Bind Icon, Mode=OneWay}" Width="20" Height="20" Stretch="Uniform" Visibility="{x:Bind IconVisibility, Mode=OneWay}"/>
+													</Grid>
+													<TextBlock Grid.Column="1" Text="{x:Bind Name}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
 												</Grid>
 											</DataTemplate>
 										</ListView.ItemTemplate>

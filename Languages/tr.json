@@ -94,6 +94,8 @@
     "Apps.AddedSingle": "1 uygulama eklendi. Uygulamak için 'Yapılandırmayı Kaydet'e tıklayın.",
     "Apps.AddedMultiple": "{0} uygulama eklendi. Uygulamak için 'Yapılandırmayı Kaydet'e tıklayın.",
     "Apps.SelectedAlreadyInList": "Seçilen uygulamalar zaten koruma listesinde.",
+    "Apps.SearchBlockedPlaceholder": "Engellenen uygulamalarda ara...",
+    "Apps.NoSearchResults": "Eşleşen uygulama bulunamadı.",
 
     "Protection.MasterSwitch": "Ana Koruma Anahtarı",
     "Protection.MasterSwitchDesc": "Yapılandırılmış tüm uygulama kilitlerini genel olarak etkinleştirin veya devre dışı bırakın.",

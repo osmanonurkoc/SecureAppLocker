@@ -9,6 +9,7 @@ namespace SecureAppLocker.Core
         public bool IsEnabled { get; set; } = true;
         public string OriginalFileName { get; set; } = string.Empty;
         public string ProductName { get; set; } = string.Empty;
+        public string ExecutablePath { get; set; } = string.Empty;
     }
 
     public class AuditLogEntry
