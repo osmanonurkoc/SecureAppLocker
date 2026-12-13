@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -16,6 +17,8 @@ namespace SecureAppLocker.Manager
         public string ExecutablePath { get; set; } = string.Empty;
         public string ExecutableName { get; set; } = string.Empty;
         public bool IsUtility { get; set; }
+        public bool IsFromStartMenu { get; set; } = true;
+        public bool IsRunning { get; set; }
     }
 
     public static class StartMenuScanner
@@ -43,6 +46,58 @@ namespace SecureAppLocker.Manager
             "setup.exe"
         };
 
+        private static readonly HashSet<string> ExcludedRunningShellExecutables = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "explorer.exe",
+            "applicationframehost.exe",
+            "textinputhost.exe",
+            "shellexperiencehost.exe",
+            "startmenuexperiencehost.exe",
+            "searchhost.exe",
+            "searchapp.exe",
+            "lockapp.exe",
+            "systemsettings.exe",
+            "runtimebroker.exe",
+            "sihost.exe",
+            "taskhostw.exe",
+            "ctfmon.exe",
+            "dwm.exe",
+            "conhost.exe",
+            "openconsole.exe",
+            "dllhost.exe",
+            "rundll32.exe",
+            "svchost.exe",
+            "smartscreen.exe",
+            "securityhealthsystray.exe",
+            "widgets.exe",
+            "widgetservice.exe",
+            "phoneexperiencehost.exe",
+            "gamebar.exe"
+        };
+
+        public static Task<List<StartMenuAppEntry>> ScanAllAsync(ISet<string> excludedFileNames)
+        {
+            var tcs = new TaskCompletionSource<List<StartMenuAppEntry>>();
+
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    tcs.SetResult(ScanAllInternal(excludedFileNames));
+                }
+                catch (Exception ex)
+                {
+                    tcs.SetException(ex);
+                }
+            });
+
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+
+            return tcs.Task;
+        }
+
         public static Task<List<StartMenuAppEntry>> ScanAsync(ISet<string> excludedFileNames)
         {
             var tcs = new TaskCompletionSource<List<StartMenuAppEntry>>();
@@ -64,6 +119,144 @@ namespace SecureAppLocker.Manager
             thread.Start();
 
             return tcs.Task;
+        }
+
+        private static List<StartMenuAppEntry> ScanAllInternal(ISet<string> excludedFileNames)
+        {
+            var startMenuEntries = ScanInternal(excludedFileNames);
+
+            var runningExeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var runningGuiByExe = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            Process[] processes;
+            try
+            {
+                processes = Process.GetProcesses();
+            }
+            catch
+            {
+                processes = Array.Empty<Process>();
+            }
+
+            foreach (var proc in processes)
+            {
+                try
+                {
+                    if (proc.SessionId == 0)
+                        continue;
+
+                    string? fullPath = AppIconHelper.TryGetProcessImagePath(proc.Id);
+                    string exeName = !string.IsNullOrWhiteSpace(fullPath)
+                        ? Path.GetFileName(fullPath)
+                        : proc.ProcessName + ".exe";
+
+                    if (!string.IsNullOrWhiteSpace(exeName))
+                    {
+                        runningExeNames.Add(exeName);
+                    }
+
+                    if (string.IsNullOrWhiteSpace(fullPath) ||
+                        !fullPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                        !File.Exists(fullPath))
+                    {
+                        continue;
+                    }
+
+                    if (fullPath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    IntPtr mainHwnd = proc.MainWindowHandle;
+                    if (mainHwnd == IntPtr.Zero || !IsWindowVisible(mainHwnd))
+                        continue;
+
+                    if (IsHardExcluded(exeName, excludedFileNames) ||
+                        ExcludedRunningShellExecutables.Contains(exeName))
+                    {
+                        continue;
+                    }
+
+                    if (!runningGuiByExe.ContainsKey(exeName))
+                    {
+                        runningGuiByExe[exeName] = Path.GetFullPath(fullPath);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    proc.Dispose();
+                }
+            }
+
+            var knownExeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var knownPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in startMenuEntries)
+            {
+                entry.IsFromStartMenu = true;
+                entry.IsRunning = runningExeNames.Contains(entry.ExecutableName);
+                knownExeNames.Add(entry.ExecutableName);
+                knownPaths.Add(entry.ExecutablePath);
+            }
+
+            foreach (var kvp in runningGuiByExe)
+            {
+                string exeName = kvp.Key;
+                string fullPath = kvp.Value;
+
+                if (knownExeNames.Contains(exeName) || knownPaths.Contains(fullPath))
+                    continue;
+
+                string displayName = GetFriendlyDisplayName(fullPath, exeName);
+
+                startMenuEntries.Add(new StartMenuAppEntry
+                {
+                    DisplayName = displayName,
+                    ExecutablePath = fullPath,
+                    ExecutableName = exeName,
+                    IsUtility = IsUtilityEntry(displayName, exeName),
+                    IsFromStartMenu = false,
+                    IsRunning = true
+                });
+
+                knownExeNames.Add(exeName);
+                knownPaths.Add(fullPath);
+            }
+
+            return startMenuEntries
+                .OrderByDescending(x => x.IsRunning)
+                .ThenBy(x => x.IsUtility)
+                .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static string GetFriendlyDisplayName(string fullPath, string exeName)
+        {
+            try
+            {
+                var vi = FileVersionInfo.GetVersionInfo(fullPath);
+
+                string? desc = vi.FileDescription?.Trim();
+                if (!string.IsNullOrWhiteSpace(desc) &&
+                    !desc.Equals(exeName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return desc;
+                }
+
+                string? prod = vi.ProductName?.Trim();
+                if (!string.IsNullOrWhiteSpace(prod) &&
+                    !(prod.Contains("Windows", StringComparison.OrdinalIgnoreCase) &&
+                      prod.Contains("Operating System", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return prod;
+                }
+            }
+            catch
+            {
+            }
+
+            return Path.GetFileNameWithoutExtension(exeName);
         }
 
         private static List<StartMenuAppEntry> ScanInternal(ISet<string> excludedFileNames)
@@ -368,6 +561,10 @@ namespace SecureAppLocker.Manager
 
             return Version.TryParse(raw, out var version) ? version : null;
         }
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
 
         [DllImport("msi.dll", CharSet = CharSet.Unicode)]
         private static extern uint MsiGetShortcutTargetW(

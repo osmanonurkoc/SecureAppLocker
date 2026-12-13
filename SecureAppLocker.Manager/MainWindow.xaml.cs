@@ -1434,7 +1434,7 @@ namespace SecureAppLocker.Manager
                 foreach (var app in SystemAppsList) excluded.Add(app.Name);
                 foreach (var tool in _systemTools) excluded.Add(tool.Name);
 
-                scannedEntries = await StartMenuScanner.ScanAsync(excluded);
+                scannedEntries = await StartMenuScanner.ScanAllAsync(excluded);
             }
             catch (Exception ex)
             {
@@ -1448,35 +1448,90 @@ namespace SecureAppLocker.Manager
 
             if (scannedEntries.Count == 0)
             {
-                ShowInfo(LocalizationManager.T("Apps.StartMenuNoneFound", "No additional Win32 applications were found in the Start Menu."));
+                ShowInfo(LocalizationManager.T("Apps.PickerNoneFound", "No additional applications were found."));
                 return;
             }
 
             var visibleItems = new ObservableCollection<StartMenuPickerItem>();
             var allItems = new List<StartMenuPickerItem>(scannedEntries.Count);
+            string runningBadgeText = LocalizationManager.T("Apps.RunningBadge", "Running");
+
+            int runningTotal = scannedEntries.Count(x => x.IsRunning);
 
             var searchBox = new AutoSuggestBox
             {
                 QueryIcon = new SymbolIcon(Symbol.Find),
                 PlaceholderText = LocalizationManager.T("Apps.SearchPlaceholder", "Search applications..."),
-                Margin = new Thickness(0, 0, 0, 8)
+                Margin = new Thickness(0, 0, 0, 6)
             };
+
+            var tabAll = new SelectorBarItem
+            {
+                Text = LocalizationManager.T("Apps.TabAllApps", "All Apps"),
+                Tag = "All"
+            };
+            var tabRunning = new SelectorBarItem
+            {
+                Text = runningTotal > 0
+                    ? $"{LocalizationManager.T("Apps.TabRunning", "Running")} ({runningTotal})"
+                    : LocalizationManager.T("Apps.TabRunning", "Running"),
+                Tag = "Running"
+            };
+            var tabStartMenu = new SelectorBarItem
+            {
+                Text = LocalizationManager.T("Apps.TabStartMenu", "Start Menu"),
+                Tag = "StartMenu"
+            };
+
+            var categoryBar = new SelectorBar
+            {
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            categoryBar.Items.Add(tabAll);
+            categoryBar.Items.Add(tabRunning);
+            categoryBar.Items.Add(tabStartMenu);
+            categoryBar.SelectedItem = tabAll;
 
             var listView = new ListView
             {
                 ItemsSource = visibleItems,
                 ItemTemplate = (DataTemplate)MainRootGrid.Resources["StartMenuItemTemplate"],
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 380,
                 BorderThickness = new Thickness(1),
                 BorderBrush = AppsListView.BorderBrush,
                 CornerRadius = new CornerRadius(8)
             };
 
+            var emptyStateText = new TextBlock
+            {
+                FontSize = 13,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(16)
+            };
+
+            var emptyStateBorder = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                BorderThickness = new Thickness(1),
+                BorderBrush = AppsListView.BorderBrush,
+                CornerRadius = new CornerRadius(8),
+                Child = emptyStateText
+            };
+
+            var listHost = new Grid
+            {
+                Height = 380,
+                Children = { listView, emptyStateBorder }
+            };
+
             var container = new StackPanel
             {
-                Width = 400,
-                Children = { searchBox, listView }
+                Width = 440,
+                Children = { searchBox, categoryBar, listHost }
             };
 
             var dialog = new ContentDialog
@@ -1501,45 +1556,115 @@ namespace SecureAppLocker.Manager
 
             foreach (var entry in scannedEntries)
             {
-                allItems.Add(new StartMenuPickerItem(entry, UpdatePrimaryButtonState));
+                allItems.Add(new StartMenuPickerItem(entry, runningBadgeText, UpdatePrimaryButtonState));
             }
+
+            string activeTab = "All";
 
             void RefreshFilteredList(string query)
             {
                 visibleItems.Clear();
                 string trimmed = query.Trim();
 
-                var matchingPrimary = new List<StartMenuPickerItem>();
-                var matchingUtilities = new List<StartMenuPickerItem>();
+                bool MatchesQuery(StartMenuPickerItem item) =>
+                    string.IsNullOrEmpty(trimmed) ||
+                    item.DisplayName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                    item.ExecutableName.Contains(trimmed, StringComparison.OrdinalIgnoreCase);
 
-                foreach (var item in allItems)
+                if (activeTab == "Running")
                 {
-                    if (!string.IsNullOrEmpty(trimmed) &&
-                        !item.DisplayName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) &&
-                        !item.ExecutableName.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                    foreach (var item in allItems)
                     {
-                        continue;
+                        if (item.IsRunning && MatchesQuery(item))
+                            visibleItems.Add(item);
+                    }
+                }
+                else if (activeTab == "StartMenu")
+                {
+                    var matchingPrimary = new List<StartMenuPickerItem>();
+                    var matchingUtilities = new List<StartMenuPickerItem>();
+
+                    foreach (var item in allItems)
+                    {
+                        if (!item.IsFromStartMenu || !MatchesQuery(item))
+                            continue;
+
+                        if (item.IsUtility)
+                            matchingUtilities.Add(item);
+                        else
+                            matchingPrimary.Add(item);
                     }
 
-                    if (item.IsUtility)
-                        matchingUtilities.Add(item);
-                    else
-                        matchingPrimary.Add(item);
+                    foreach (var item in matchingPrimary)
+                        visibleItems.Add(item);
+
+                    if (matchingUtilities.Count > 0)
+                    {
+                        visibleItems.Add(StartMenuPickerItem.CreateHeader(LocalizationManager.T("Apps.UninstallersHeader", "Uninstallers & Utilities")));
+                        foreach (var item in matchingUtilities)
+                            visibleItems.Add(item);
+                    }
+                }
+                else
+                {
+                    var matchingRunning = new List<StartMenuPickerItem>();
+                    var matchingInstalled = new List<StartMenuPickerItem>();
+                    var matchingUtilities = new List<StartMenuPickerItem>();
+
+                    foreach (var item in allItems)
+                    {
+                        if (!MatchesQuery(item))
+                            continue;
+
+                        if (item.IsRunning)
+                            matchingRunning.Add(item);
+                        else if (item.IsUtility)
+                            matchingUtilities.Add(item);
+                        else
+                            matchingInstalled.Add(item);
+                    }
+
+                    if (matchingRunning.Count > 0)
+                    {
+                        visibleItems.Add(StartMenuPickerItem.CreateHeader(LocalizationManager.T("Apps.RunningNowHeader", "Running Now")));
+                        foreach (var item in matchingRunning)
+                            visibleItems.Add(item);
+                    }
+
+                    if (matchingInstalled.Count > 0)
+                    {
+                        if (matchingRunning.Count > 0)
+                            visibleItems.Add(StartMenuPickerItem.CreateHeader(LocalizationManager.T("Apps.InstalledAppsHeader", "Start Menu Apps")));
+                        foreach (var item in matchingInstalled)
+                            visibleItems.Add(item);
+                    }
+
+                    if (matchingUtilities.Count > 0)
+                    {
+                        visibleItems.Add(StartMenuPickerItem.CreateHeader(LocalizationManager.T("Apps.UninstallersHeader", "Uninstallers & Utilities")));
+                        foreach (var item in matchingUtilities)
+                            visibleItems.Add(item);
+                    }
                 }
 
-                foreach (var item in matchingPrimary)
-                    visibleItems.Add(item);
-
-                if (matchingUtilities.Count > 0)
+                bool isEmpty = visibleItems.Count == 0;
+                listView.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
+                emptyStateBorder.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+                if (isEmpty)
                 {
-                    visibleItems.Add(StartMenuPickerItem.CreateHeader(LocalizationManager.T("Apps.UninstallersHeader", "Uninstallers & Utilities")));
-                    foreach (var item in matchingUtilities)
-                        visibleItems.Add(item);
+                    emptyStateText.Text = (activeTab == "Running" && string.IsNullOrEmpty(trimmed))
+                        ? LocalizationManager.T("Apps.NoRunningApps", "No unlisted running desktop applications detected.")
+                        : LocalizationManager.T("Apps.NoSearchResults", "No matching applications found.");
                 }
             }
 
             RefreshFilteredList(string.Empty);
             searchBox.TextChanged += (s, args) => RefreshFilteredList(searchBox.Text);
+            categoryBar.SelectionChanged += (s, args) =>
+            {
+                activeTab = categoryBar.SelectedItem?.Tag?.ToString() ?? "All";
+                RefreshFilteredList(searchBox.Text);
+            };
 
             using var iconCts = new CancellationTokenSource();
             _ = LoadPickerIconsAsync(allItems, iconCts.Token);
@@ -1659,6 +1784,7 @@ namespace SecureAppLocker.Manager
 
             Dictionary<string, string>? startMenuMap = _startMenuPathCache;
             Dictionary<string, string>? runningMap = null;
+            Dictionary<string, string>? cachedPathsMap = null;
 
             if (needsFallbackLookup)
             {
@@ -1686,11 +1812,12 @@ namespace SecureAppLocker.Manager
                 }
 
                 runningMap = await Task.Run(AppIconHelper.SnapshotRunningProcessPaths);
+                cachedPathsMap = await Task.Run(AppIconHelper.LoadCachedIconPaths);
             }
 
             foreach (var rule in rules)
             {
-                string? resolvedPath = await Task.Run(() => AppIconHelper.ResolveExecutablePath(rule, startMenuMap, runningMap));
+                string? resolvedPath = await Task.Run(() => AppIconHelper.ResolveExecutablePath(rule, startMenuMap, runningMap, cachedPathsMap));
                 if (string.IsNullOrWhiteSpace(resolvedPath))
                     continue;
 
@@ -3060,12 +3187,16 @@ namespace SecureAppLocker.Manager
 
         public bool IsHeader { get; }
         public bool IsUtility { get; }
+        public bool IsFromStartMenu { get; }
+        public bool IsRunning { get; }
+        public string RunningBadgeText { get; }
         public string DisplayName { get; }
         public string ExecutableName { get; }
         public string ExecutablePath { get; }
 
         public Visibility HeaderVisibility => IsHeader ? Visibility.Visible : Visibility.Collapsed;
         public Visibility ItemVisibility => IsHeader ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility RunningBadgeVisibility => (!IsHeader && IsRunning) ? Visibility.Visible : Visibility.Collapsed;
 
         public Microsoft.UI.Xaml.Media.ImageSource? Icon
         {
@@ -3099,10 +3230,13 @@ namespace SecureAppLocker.Manager
             }
         }
 
-        public StartMenuPickerItem(StartMenuAppEntry entry, Action onSelectionChanged)
+        public StartMenuPickerItem(StartMenuAppEntry entry, string runningBadgeText, Action onSelectionChanged)
         {
             IsHeader = false;
             IsUtility = entry.IsUtility;
+            IsFromStartMenu = entry.IsFromStartMenu;
+            IsRunning = entry.IsRunning;
+            RunningBadgeText = runningBadgeText;
             DisplayName = entry.DisplayName;
             ExecutableName = entry.ExecutableName;
             ExecutablePath = entry.ExecutablePath;
@@ -3112,6 +3246,7 @@ namespace SecureAppLocker.Manager
         private StartMenuPickerItem(string headerText)
         {
             IsHeader = true;
+            RunningBadgeText = string.Empty;
             DisplayName = headerText;
             ExecutableName = string.Empty;
             ExecutablePath = string.Empty;

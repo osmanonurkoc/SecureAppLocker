@@ -48,6 +48,19 @@ namespace SecureAppLocker.Service
 		[System.Runtime.InteropServices.DllImport("kernel32.dll")]
 		private static extern int WTSGetActiveConsoleSessionId();
 
+		private const uint ProcessQueryLimitedInformation = 0x1000;
+
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+		private static extern IntPtr OpenProcess(uint dwDesiredAccess, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
+
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, System.Text.StringBuilder lpExeName, ref int lpdwSize);
+
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool CloseHandle(IntPtr hObject);
+
 		private readonly ILogger<Worker> _logger;
 		private FileSystemWatcher? _configWatcher;
 
@@ -63,6 +76,8 @@ namespace SecureAppLocker.Service
 		private readonly object _promptLock = new object();
 		private readonly object _usbLock = new object();
 		private readonly object _lockoutLock = new object();
+		private readonly object _iconPathsLock = new object();
+		private readonly ConcurrentDictionary<string, string> _iconPathsCache = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		private int _failedAttempts = 0;
 		private DateTime? _lockoutUntilUtc = null;
 		private volatile bool _isUsbUnlocked = false;
@@ -155,6 +170,7 @@ namespace SecureAppLocker.Service
 
 			LoadDynamicConfiguration();
 			LoadLockoutState();
+			LoadIconPathsCache();
 			SetupConfigWatcher();
 
 			// 0. Start WTS Session Lock Watcher
@@ -595,6 +611,12 @@ namespace SecureAppLocker.Service
 				}
 				catch { }
 
+				string livePath = TryGetProcessImagePath(p);
+				if (!string.IsNullOrEmpty(livePath))
+				{
+					RecordIconPath(livePath);
+				}
+
 				bool isGlobalUnlocked = string.Equals(_appConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
 										_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime globalExpiry) &&
 										DateTime.Now < globalExpiry;
@@ -725,15 +747,7 @@ namespace SecureAppLocker.Service
 					}
 				}
 
-				string targetPath = procName;
-				try
-				{
-					if (p.MainModule != null && !string.IsNullOrEmpty(p.MainModule.FileName))
-					{
-						targetPath = p.MainModule.FileName;
-					}
-				}
-				catch { }
+				string targetPath = !string.IsNullOrEmpty(livePath) ? livePath : procName;
 
 				p.Kill();
 				_logger.LogInformation($"Process {procName} natively killed.");
@@ -1530,6 +1544,122 @@ namespace SecureAppLocker.Service
 				_failedAttempts = 0;
 				_lockoutUntilUtc = null;
 				SaveLockoutStateLocked();
+			}
+		}
+
+		private static string GetIconPathsFilePath()
+		{
+			string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+			return Path.Combine(programData, "SecureAppLocker", "icon-paths.json");
+		}
+
+		private void LoadIconPathsCache()
+		{
+			lock (_iconPathsLock)
+			{
+				try
+				{
+					string path = GetIconPathsFilePath();
+					if (!File.Exists(path))
+						return;
+
+					string json = File.ReadAllText(path);
+					var map = JsonSerializer.Deserialize<Dictionary<string, string>>(json, ConfigManager.JsonOptions);
+					if (map == null)
+						return;
+
+					foreach (var kvp in map)
+					{
+						if (!string.IsNullOrWhiteSpace(kvp.Key) && !string.IsNullOrWhiteSpace(kvp.Value))
+						{
+							_iconPathsCache[kvp.Key] = kvp.Value;
+						}
+					}
+				}
+				catch (Exception ex)
+				{
+					_logger.LogDebug($"Failed to load icon paths cache: {ex.Message}");
+				}
+			}
+		}
+
+		private void RecordIconPath(string filePath)
+		{
+			try
+			{
+				if (string.IsNullOrWhiteSpace(filePath) ||
+					!filePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+					!Path.IsPathRooted(filePath))
+				{
+					return;
+				}
+
+				string fileName = Path.GetFileName(filePath);
+				if (string.IsNullOrWhiteSpace(fileName))
+					return;
+
+				if (_iconPathsCache.TryGetValue(fileName, out string? existing) &&
+					string.Equals(existing, filePath, StringComparison.OrdinalIgnoreCase))
+				{
+					return;
+				}
+
+				_iconPathsCache[fileName] = filePath;
+
+				_ = Task.Run(() =>
+				{
+					lock (_iconPathsLock)
+					{
+						try
+						{
+							string cacheFile = GetIconPathsFilePath();
+							string? dir = Path.GetDirectoryName(cacheFile);
+							if (!string.IsNullOrEmpty(dir))
+								Directory.CreateDirectory(dir);
+
+							var snapshot = new Dictionary<string, string>(_iconPathsCache, StringComparer.OrdinalIgnoreCase);
+							string json = JsonSerializer.Serialize(snapshot, ConfigManager.JsonOptions);
+							string tempPath = cacheFile + ".tmp";
+							File.WriteAllText(tempPath, json);
+							File.Move(tempPath, cacheFile, overwrite: true);
+						}
+						catch (Exception ex)
+						{
+							_logger.LogDebug($"Failed to persist icon paths cache: {ex.Message}");
+						}
+					}
+				});
+			}
+			catch
+			{
+			}
+		}
+
+		private static string TryGetProcessImagePath(Process p)
+		{
+			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, p.Id);
+			if (hProcess != IntPtr.Zero)
+			{
+				try
+				{
+					var sb = new System.Text.StringBuilder(1024);
+					int capacity = sb.Capacity;
+					if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
+						return sb.ToString();
+				}
+				finally
+				{
+					CloseHandle(hProcess);
+				}
+			}
+
+			try
+			{
+				return p.MainModule?.FileName ?? string.Empty;
+			}
+			catch
+			{
+				return string.Empty;
 			}
 		}
 	}

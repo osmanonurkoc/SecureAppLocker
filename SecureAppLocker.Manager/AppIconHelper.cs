@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media;
@@ -122,15 +123,55 @@ namespace SecureAppLocker.Manager
             return map;
         }
 
+        public static Dictionary<string, string> LoadCachedIconPaths()
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                string cachePath = Path.Combine(programData, "SecureAppLocker", "icon-paths.json");
+                if (!File.Exists(cachePath))
+                    return result;
+
+                string json = File.ReadAllText(cachePath);
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json, ConfigManager.JsonOptions);
+                if (parsed == null)
+                    return result;
+
+                foreach (var kvp in parsed)
+                {
+                    if (!string.IsNullOrWhiteSpace(kvp.Key) && !string.IsNullOrWhiteSpace(kvp.Value))
+                    {
+                        result[kvp.Key] = kvp.Value;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return result;
+        }
+
         public static string? ResolveExecutablePath(
             AppLockRule rule,
             IReadOnlyDictionary<string, string>? startMenuByExe,
-            IReadOnlyDictionary<string, string>? runningByExe)
+            IReadOnlyDictionary<string, string>? runningByExe,
+            IReadOnlyDictionary<string, string>? cachedPathsByExe = null)
         {
             if (!string.IsNullOrWhiteSpace(rule.ExecutablePath) && File.Exists(rule.ExecutablePath))
                 return rule.ExecutablePath;
 
             string[] candidateNames = BuildCandidateNames(rule);
+
+            if (runningByExe != null)
+            {
+                foreach (string name in candidateNames)
+                {
+                    if (runningByExe.TryGetValue(name, out string? path) && File.Exists(path))
+                        return path;
+                }
+            }
 
             if (startMenuByExe != null)
             {
@@ -141,11 +182,11 @@ namespace SecureAppLocker.Manager
                 }
             }
 
-            if (runningByExe != null)
+            if (cachedPathsByExe != null)
             {
                 foreach (string name in candidateNames)
                 {
-                    if (runningByExe.TryGetValue(name, out string? path) && File.Exists(path))
+                    if (cachedPathsByExe.TryGetValue(name, out string? path) && File.Exists(path))
                         return path;
                 }
             }
@@ -254,7 +295,7 @@ namespace SecureAppLocker.Manager
             return null;
         }
 
-        private static string? TryGetProcessImagePath(int processId)
+        internal static string? TryGetProcessImagePath(int processId)
         {
             IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, processId);
             if (hProcess == IntPtr.Zero)
