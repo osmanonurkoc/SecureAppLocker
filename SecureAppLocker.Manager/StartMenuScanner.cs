@@ -8,6 +8,8 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
+using Windows.Management.Deployment;
 
 namespace SecureAppLocker.Manager
 {
@@ -16,6 +18,11 @@ namespace SecureAppLocker.Manager
         public string DisplayName { get; set; } = string.Empty;
         public string ExecutablePath { get; set; } = string.Empty;
         public string ExecutableName { get; set; } = string.Empty;
+        public string Aumid { get; set; } = string.Empty;
+        public string PackageFamilyName { get; set; } = string.Empty;
+        public string IconPath { get; set; } = string.Empty;
+        public string InstallPath { get; set; } = string.Empty;
+        public bool IsStoreApp { get; set; }
         public bool IsUtility { get; set; }
         public bool IsFromStartMenu { get; set; } = true;
         public bool IsRunning { get; set; }
@@ -75,7 +82,40 @@ namespace SecureAppLocker.Manager
             "gamebar.exe"
         };
 
-        public static Task<List<StartMenuAppEntry>> ScanAllAsync(ISet<string> excludedFileNames)
+        private static readonly string[] ExcludedStorePackagePrefixes =
+        {
+            "Microsoft.Windows.ShellExperienceHost",
+            "Microsoft.Windows.StartMenuExperienceHost",
+            "Microsoft.LockApp",
+            "Microsoft.Windows.Search",
+            "Microsoft.Windows.ContentDeliveryManager",
+            "Microsoft.Windows.CloudExperienceHost",
+            "Microsoft.Windows.OOBENetwork",
+            "Microsoft.Windows.SecHealthUI",
+            "Microsoft.Windows.PeopleExperienceHost",
+            "Microsoft.AccountsControl",
+            "Microsoft.AsyncTextService",
+            "Microsoft.BioEnrollment",
+            "Microsoft.CredDialogHost",
+            "Microsoft.ECApp",
+            "Microsoft.Windows.AssignedAccessLockApp",
+            "Microsoft.Windows.CapturePicker",
+            "Microsoft.Windows.NarratorQuickStart",
+            "Microsoft.Windows.PinningConfirmationDialog",
+            "Microsoft.Windows.PrintQueueActionCenter",
+            "Microsoft.Win32WebViewHost",
+            "Microsoft.XboxGameCallableUI",
+            "MicrosoftWindows.Client.",
+            "MicrosoftWindows.UndockedDevKit",
+            "windows.immersivecontrolpanel",
+            "Windows.CBSPreview",
+            "Windows.PrintDialog",
+            "InputApp"
+        };
+
+        public static Task<List<StartMenuAppEntry>> ScanAllAsync(
+            ISet<string> excludedFileNames,
+            ISet<string>? excludedPackageFamilyNames = null)
         {
             var tcs = new TaskCompletionSource<List<StartMenuAppEntry>>();
 
@@ -83,7 +123,7 @@ namespace SecureAppLocker.Manager
             {
                 try
                 {
-                    tcs.SetResult(ScanAllInternal(excludedFileNames));
+                    tcs.SetResult(ScanAllInternal(excludedFileNames, excludedPackageFamilyNames));
                 }
                 catch (Exception ex)
                 {
@@ -96,6 +136,11 @@ namespace SecureAppLocker.Manager
             thread.Start();
 
             return tcs.Task;
+        }
+
+        public static Task<List<StartMenuAppEntry>> ScanStoreAppsAsync()
+        {
+            return Task.Run(() => ScanStorePackagesInternal(null, null));
         }
 
         public static Task<List<StartMenuAppEntry>> ScanAsync(ISet<string> excludedFileNames)
@@ -121,11 +166,14 @@ namespace SecureAppLocker.Manager
             return tcs.Task;
         }
 
-        private static List<StartMenuAppEntry> ScanAllInternal(ISet<string> excludedFileNames)
+        private static List<StartMenuAppEntry> ScanAllInternal(
+            ISet<string> excludedFileNames,
+            ISet<string>? excludedPackageFamilyNames)
         {
             var startMenuEntries = ScanInternal(excludedFileNames);
 
             var runningExeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var runningPackageFamilyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var runningGuiByExe = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             Process[] processes;
@@ -153,6 +201,17 @@ namespace SecureAppLocker.Manager
                     if (!string.IsNullOrWhiteSpace(exeName))
                     {
                         runningExeNames.Add(exeName);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(fullPath) &&
+                        fullPath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? pfn = AppIconHelper.TryGetProcessPackageFamilyName(proc.Id);
+                        if (!string.IsNullOrWhiteSpace(pfn))
+                        {
+                            runningPackageFamilyNames.Add(pfn);
+                        }
+                        continue;
                     }
 
                     if (string.IsNullOrWhiteSpace(fullPath) ||
@@ -224,11 +283,217 @@ namespace SecureAppLocker.Manager
                 knownPaths.Add(fullPath);
             }
 
+            var storeEntries = ScanStorePackagesInternal(excludedFileNames, excludedPackageFamilyNames);
+            foreach (var storeEntry in storeEntries)
+            {
+                if (!string.IsNullOrWhiteSpace(storeEntry.ExecutablePath) &&
+                    knownPaths.Contains(storeEntry.ExecutablePath))
+                {
+                    continue;
+                }
+
+                storeEntry.IsRunning = !string.IsNullOrWhiteSpace(storeEntry.PackageFamilyName) &&
+                    runningPackageFamilyNames.Contains(storeEntry.PackageFamilyName);
+
+                startMenuEntries.Add(storeEntry);
+            }
+
             return startMenuEntries
                 .OrderByDescending(x => x.IsRunning)
                 .ThenBy(x => x.IsUtility)
                 .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        private static List<StartMenuAppEntry> ScanStorePackagesInternal(
+            ISet<string>? excludedWin32FileNames,
+            ISet<string>? excludedPackageFamilyNames)
+        {
+            var results = new List<StartMenuAppEntry>();
+            var seenAumids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                var pm = new PackageManager();
+                var packages = pm.FindPackagesForUser(string.Empty);
+
+                foreach (var pkg in packages)
+                {
+                    try
+                    {
+                        if (pkg.IsFramework || pkg.IsResourcePackage || pkg.IsOptional)
+                            continue;
+
+                        string pfn = pkg.Id?.FamilyName ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(pfn))
+                            continue;
+
+                        if (IsExcludedStorePackage(pfn))
+                            continue;
+
+                        if (excludedPackageFamilyNames != null && excludedPackageFamilyNames.Contains(pfn))
+                            continue;
+
+                        string installPath = string.Empty;
+                        try
+                        {
+                            installPath = pkg.InstalledPath ?? string.Empty;
+                        }
+                        catch
+                        {
+                            try { installPath = pkg.InstalledLocation?.Path ?? string.Empty; } catch { }
+                        }
+
+                        var appEntries = pkg.GetAppListEntries();
+                        if (appEntries == null || appEntries.Count == 0)
+                            continue;
+
+                        var manifestMeta = ParseAppxManifestApps(installPath);
+
+                        foreach (var appEntry in appEntries)
+                        {
+                            try
+                            {
+                                string aumid = appEntry.AppUserModelId ?? string.Empty;
+                                if (string.IsNullOrWhiteSpace(aumid) || !seenAumids.Add(aumid))
+                                    continue;
+
+                                string displayName = appEntry.DisplayInfo?.DisplayName?.Trim() ?? string.Empty;
+                                if (string.IsNullOrWhiteSpace(displayName) ||
+                                    displayName.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    displayName = pkg.DisplayName?.Trim() ?? string.Empty;
+                                }
+
+                                if (string.IsNullOrWhiteSpace(displayName))
+                                    continue;
+
+                                string appId = string.Empty;
+                                int bangIdx = aumid.IndexOf('!');
+                                if (bangIdx >= 0 && bangIdx + 1 < aumid.Length)
+                                    appId = aumid.Substring(bangIdx + 1);
+
+                                manifestMeta.TryGetValue(appId, out var appMeta);
+
+                                string exePath = string.Empty;
+                                string exeName = string.Empty;
+                                if (!string.IsNullOrWhiteSpace(appMeta.Executable) &&
+                                    !appMeta.Executable.Contains('$') &&
+                                    appMeta.Executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    exeName = Path.GetFileName(appMeta.Executable);
+                                    if (!string.IsNullOrWhiteSpace(installPath))
+                                    {
+                                        string candidate = Path.Combine(installPath, appMeta.Executable.Replace('/', '\\').TrimStart('\\'));
+                                        if (File.Exists(candidate))
+                                            exePath = candidate;
+                                    }
+                                }
+
+                                // Skip WindowsTerminal when System Hardening already manages it as a system tool.
+                                if (!string.IsNullOrWhiteSpace(exeName) &&
+                                    exeName.Equals("WindowsTerminal.exe", StringComparison.OrdinalIgnoreCase) &&
+                                    excludedWin32FileNames != null &&
+                                    excludedWin32FileNames.Contains(exeName))
+                                {
+                                    continue;
+                                }
+
+                                string? logoPath = AppIconHelper.ResolvePackageLogoPath(installPath, appMeta.LogoRelativePath);
+                                if (string.IsNullOrWhiteSpace(logoPath))
+                                {
+                                    try
+                                    {
+                                        string? pkgLogo = pkg.Logo?.LocalPath;
+                                        if (!string.IsNullOrWhiteSpace(pkgLogo) && File.Exists(pkgLogo))
+                                            logoPath = pkgLogo;
+                                    }
+                                    catch
+                                    {
+                                    }
+                                }
+
+                                results.Add(new StartMenuAppEntry
+                                {
+                                    DisplayName = displayName,
+                                    ExecutablePath = exePath,
+                                    ExecutableName = string.IsNullOrWhiteSpace(exeName) ? pfn : exeName,
+                                    Aumid = aumid,
+                                    PackageFamilyName = pfn,
+                                    IconPath = logoPath ?? string.Empty,
+                                    InstallPath = installPath,
+                                    IsStoreApp = true,
+                                    IsUtility = false,
+                                    IsFromStartMenu = true,
+                                    IsRunning = false
+                                });
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return results;
+        }
+
+        private static bool IsExcludedStorePackage(string packageFamilyName)
+        {
+            if (packageFamilyName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            foreach (string prefix in ExcludedStorePackagePrefixes)
+            {
+                if (packageFamilyName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static Dictionary<string, (string Executable, string LogoRelativePath)> ParseAppxManifestApps(string installPath)
+        {
+            var result = new Dictionary<string, (string Executable, string LogoRelativePath)>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(installPath))
+                return result;
+
+            try
+            {
+                string manifestPath = Path.Combine(installPath, "AppxManifest.xml");
+                if (!File.Exists(manifestPath))
+                    return result;
+
+                var doc = XDocument.Load(manifestPath);
+                var appElements = doc.Descendants().Where(e => e.Name.LocalName == "Application");
+
+                foreach (var appEl in appElements)
+                {
+                    string id = appEl.Attribute("Id")?.Value?.Trim() ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(id))
+                        continue;
+
+                    string executable = appEl.Attribute("Executable")?.Value?.Trim() ?? string.Empty;
+                    var visEl = appEl.Elements().FirstOrDefault(e => e.Name.LocalName == "VisualElements");
+                    string logo = visEl?.Attribute("Square44x44Logo")?.Value?.Trim()
+                        ?? visEl?.Attribute("Square150x150Logo")?.Value?.Trim()
+                        ?? string.Empty;
+
+                    result[id] = (executable, logo);
+                }
+            }
+            catch
+            {
+            }
+
+            return result;
         }
 
         private static string GetFriendlyDisplayName(string fullPath, string exeName)

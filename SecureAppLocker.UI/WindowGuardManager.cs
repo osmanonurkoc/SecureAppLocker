@@ -22,6 +22,9 @@ namespace SecureAppLocker.UI
 			public string OriginalFileName { get; set; } = string.Empty;
 			public string ProductName { get; set; } = string.Empty;
 			public string ExecutablePath { get; set; } = string.Empty;
+			public string Aumid { get; set; } = string.Empty;
+			public string PackageFamilyName { get; set; } = string.Empty;
+			public string IconPath { get; set; } = string.Empty;
 		}
 
 		private sealed class WindowGuardConfigDto
@@ -40,8 +43,8 @@ namespace SecureAppLocker.UI
 		}
 
 		private sealed record FileMetadataCacheEntry(string OriginalFileName, string ProductName, string DisplayName, long LastWriteTicksUtc, long FileLength);
-		private sealed record ProcessMatchInfo(WindowGuardRuleDto? Rule, string ExePath, string DisplayName);
-		private sealed record TrackedAppMeta(string DisplayName, string ExePath);
+		private sealed record ProcessMatchInfo(WindowGuardRuleDto? Rule, string ExePath, string DisplayName, uint TargetPid, string Aumid = "", string IconPath = "");
+		private sealed record TrackedAppMeta(string DisplayName, string ExePath, string Aumid = "", string IconPath = "");
 		private sealed record LockedWindowState(string AppKey, long OriginalExStyle, bool WasIconic);
 		private sealed record ReRegisterState(DateTime ExpiresUtc, bool RevealPosted);
 
@@ -179,6 +182,10 @@ namespace SecureAppLocker.UI
 
 		[DllImport("user32.dll")]
 		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+		[DllImport("user32.dll")]
+		[return: MarshalAs(UnmanagedType.Bool)]
 		private static extern bool IsWindow(IntPtr hWnd);
 
 		[DllImport("user32.dll")]
@@ -284,6 +291,9 @@ namespace SecureAppLocker.UI
 		[DllImport("kernel32.dll", SetLastError = true)]
 		[return: MarshalAs(UnmanagedType.Bool)]
 		private static extern bool CloseHandle(IntPtr hObject);
+
+		[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+		private static extern int GetPackageFamilyName(IntPtr hProcess, ref uint packageFamilyNameLength, StringBuilder? packageFamilyName);
 
 		public event Action<string, string, string>? WindowUnlockRequested;
 		public event Action<string, string, string>? MaskedNotificationRequested;
@@ -589,15 +599,19 @@ namespace SecureAppLocker.UI
 			});
 		}
 
-		public bool TryGetAppInfo(string appKey, out string displayName, out string exePath)
+		public bool TryGetAppInfo(string appKey, out string displayName, out string exePath, out string aumid, out string iconPath)
 		{
 			displayName = appKey;
 			exePath = string.Empty;
+			aumid = string.Empty;
+			iconPath = string.Empty;
 
 			if (_appMeta.TryGetValue(appKey, out var meta))
 			{
 				displayName = meta.DisplayName;
 				exePath = meta.ExePath;
+				aumid = meta.Aumid;
+				iconPath = meta.IconPath;
 				return true;
 			}
 
@@ -606,6 +620,8 @@ namespace SecureAppLocker.UI
 			{
 				displayName = !string.IsNullOrWhiteSpace(rule.ProductName) ? rule.ProductName : Path.GetFileNameWithoutExtension(rule.Name);
 				exePath = rule.ExecutablePath;
+				aumid = rule.Aumid;
+				iconPath = rule.IconPath;
 				return true;
 			}
 
@@ -916,14 +932,15 @@ namespace SecureAppLocker.UI
 				if (pid == 0 || pid == (uint)_ownPid)
 					return;
 
-				var match = ResolveProcessMatch(pid);
+				var match = ResolveWindowProcessMatch(hwnd, pid);
 				if (match.Rule == null)
 					return;
 
+				uint targetPid = match.TargetPid != 0 ? match.TargetPid : pid;
 				string appKey = match.Rule.AppKey;
 				if (IsWindowCloaked(hwnd))
 				{
-					LogDiagRateLimited($"dwmcloak_{appKey}_{hwnd}", $"Skipped DWM-cloaked window for {appKey}: HWND=0x{hwnd.ToInt64():X} PID={pid} ev=0x{eventType:X}", 10);
+					LogDiagRateLimited($"dwmcloak_{appKey}_{hwnd}", $"Skipped DWM-cloaked window for {appKey}: HWND=0x{hwnd.ToInt64():X} PID={targetPid} ev=0x{eventType:X}", 10);
 					return;
 				}
 
@@ -931,7 +948,7 @@ namespace SecureAppLocker.UI
 				if (IgnoredWindowClasses.Contains(className))
 					return;
 
-				_appMeta[appKey] = new TrackedAppMeta(match.DisplayName, match.ExePath);
+				_appMeta[appKey] = new TrackedAppMeta(match.DisplayName, match.ExePath, match.Aumid, match.IconPath);
 
 				if (_cloakedLockedWindows.ContainsKey(hwnd))
 				{
@@ -998,8 +1015,8 @@ namespace SecureAppLocker.UI
 					bool hidePosted = ShowWindowAsync(hwnd, SW_HIDE);
 					if (!hidePosted && IsWindow(hwnd) && IsWindowVisible(hwnd))
 					{
-						LogDiagRateLimited($"popuphidefail_{appKey}_{pid}", $"ShowWindowAsync(SW_HIDE) failed for {appKey} HWND=0x{hwnd.ToInt64():X} PID={pid} (Win32={Marshal.GetLastWin32Error()})", 5);
-						ReportHideFailedToService(appKey, pid);
+						LogDiagRateLimited($"popuphidefail_{appKey}_{targetPid}", $"ShowWindowAsync(SW_HIDE) failed for {appKey} HWND=0x{hwnd.ToInt64():X} PID={targetPid} (Win32={Marshal.GetLastWin32Error()})", 5);
+						ReportHideFailedToService(appKey, targetPid);
 						return;
 					}
 
@@ -1013,14 +1030,14 @@ namespace SecureAppLocker.UI
 						_dispatcherQueue.TryEnqueue(() => MaskedNotificationRequested?.Invoke(appKey, displayName, exePath));
 					}
 
-					_ = VerifyPopupHiddenAfterDelayAsync(hwnd, seq, appKey, pid);
+					_ = VerifyPopupHiddenAfterDelayAsync(hwnd, seq, appKey, targetPid);
 					return;
 				}
 
 				if (!CloakMainWindow(appKey, hwnd))
 				{
-					LogDiagRateLimited($"cloakfail_{appKey}_{pid}", $"CloakMainWindow failed for {appKey} HWND=0x{hwnd.ToInt64():X} PID={pid} (Win32={Marshal.GetLastWin32Error()})", 5);
-					ReportHideFailedToService(appKey, pid);
+					LogDiagRateLimited($"cloakfail_{appKey}_{targetPid}", $"CloakMainWindow failed for {appKey} HWND=0x{hwnd.ToInt64():X} PID={targetPid} (Win32={Marshal.GetLastWin32Error()})", 5);
+					ReportHideFailedToService(appKey, targetPid);
 					return;
 				}
 
@@ -1611,6 +1628,41 @@ namespace SecureAppLocker.UI
 			return entry;
 		}
 
+		private ProcessMatchInfo ResolveWindowProcessMatch(IntPtr topLevelHwnd, uint pid)
+		{
+			string exePath = TryGetProcessImagePath((int)pid);
+			if (!string.IsNullOrWhiteSpace(exePath) &&
+				Path.GetFileName(exePath).Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
+			{
+				uint hostedPid = FindHostedUwpChildPid(topLevelHwnd, pid);
+				if (hostedPid != 0)
+				{
+					return ResolveProcessMatch(hostedPid);
+				}
+
+				return new ProcessMatchInfo(null, exePath, string.Empty, pid);
+			}
+
+			return ResolveProcessMatch(pid);
+		}
+
+		private uint FindHostedUwpChildPid(IntPtr frameHwnd, uint hostPid)
+		{
+			uint foundPid = 0;
+			EnumChildWindows(frameHwnd, (childHwnd, _) =>
+			{
+				GetWindowThreadProcessId(childHwnd, out uint childPid);
+				if (childPid != 0 && childPid != hostPid && childPid != (uint)_ownPid)
+				{
+					foundPid = childPid;
+					return false;
+				}
+				return true;
+			}, IntPtr.Zero);
+
+			return foundPid;
+		}
+
 		private ProcessMatchInfo ResolveProcessMatch(uint pid)
 		{
 			if (_pidCache.TryGetValue(pid, out var cached))
@@ -1619,30 +1671,59 @@ namespace SecureAppLocker.UI
 			string exePath = TryGetProcessImagePath((int)pid);
 			if (string.IsNullOrWhiteSpace(exePath))
 			{
-				return new ProcessMatchInfo(null, string.Empty, string.Empty);
+				return new ProcessMatchInfo(null, string.Empty, string.Empty, pid);
 			}
 
 			string fileName = Path.GetFileName(exePath);
-			if (fileName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+			if (fileName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase) ||
+				fileName.Equals("msedgewebview2.exe", StringComparison.OrdinalIgnoreCase))
 			{
-				var own = new ProcessMatchInfo(null, exePath, string.Empty);
-				_pidCache[pid] = own;
-				return own;
+				var ignored = new ProcessMatchInfo(null, exePath, string.Empty, pid);
+				_pidCache[pid] = ignored;
+				return ignored;
 			}
 
-			WindowGuardRuleDto? matched = _config.Rules.FirstOrDefault(r =>
-				r.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase));
+			WindowGuardRuleDto? matched = null;
+
+			if (_config.Rules.Any(r => !string.IsNullOrWhiteSpace(r.PackageFamilyName)))
+			{
+				string pfn = TryGetProcessPackageFamilyName((int)pid);
+				if (!string.IsNullOrEmpty(pfn))
+				{
+					matched = _config.Rules.FirstOrDefault(r =>
+						!string.IsNullOrWhiteSpace(r.PackageFamilyName) &&
+						r.PackageFamilyName.Equals(pfn, StringComparison.OrdinalIgnoreCase));
+				}
+			}
 
 			var meta = GetCachedFileMetadata(exePath, fileName);
 
 			if (matched == null)
 			{
 				matched = _config.Rules.FirstOrDefault(r =>
-					(!string.IsNullOrWhiteSpace(r.OriginalFileName) && meta.OriginalFileName.Equals(r.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
-					(!string.IsNullOrWhiteSpace(r.ProductName) && meta.ProductName.Equals(r.ProductName, StringComparison.OrdinalIgnoreCase)));
+					string.IsNullOrWhiteSpace(r.PackageFamilyName) &&
+					r.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase));
 			}
 
-			var info = new ProcessMatchInfo(matched, exePath, meta.DisplayName);
+			if (matched == null)
+			{
+				matched = _config.Rules.FirstOrDefault(r =>
+					string.IsNullOrWhiteSpace(r.PackageFamilyName) &&
+					((!string.IsNullOrWhiteSpace(r.OriginalFileName) && meta.OriginalFileName.Equals(r.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
+					 (!string.IsNullOrWhiteSpace(r.ProductName) && meta.ProductName.Equals(r.ProductName, StringComparison.OrdinalIgnoreCase))));
+			}
+
+			string displayName = (matched != null && !string.IsNullOrWhiteSpace(matched.PackageFamilyName) && !string.IsNullOrWhiteSpace(matched.ProductName))
+				? matched.ProductName
+				: meta.DisplayName;
+
+			var info = new ProcessMatchInfo(
+				matched,
+				exePath,
+				displayName,
+				pid,
+				matched?.Aumid ?? string.Empty,
+				matched?.IconPath ?? string.Empty);
 			_pidCache[pid] = info;
 			return info;
 		}
@@ -1662,16 +1743,28 @@ namespace SecureAppLocker.UI
 				}
 			}
 
-			if (!restoredAny && TryGetAppInfo(appKey, out _, out string exePath) && !string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+			if (!restoredAny && TryGetAppInfo(appKey, out _, out string exePath, out string aumid, out _))
 			{
 				try
 				{
-					Process.Start(new ProcessStartInfo
+					if (!string.IsNullOrWhiteSpace(aumid))
 					{
-						FileName = exePath,
-						UseShellExecute = true,
-						WorkingDirectory = Path.GetDirectoryName(exePath) ?? string.Empty
-					});
+						Process.Start(new ProcessStartInfo
+						{
+							FileName = "explorer.exe",
+							Arguments = $"shell:AppsFolder\\{aumid}",
+							UseShellExecute = true
+						});
+					}
+					else if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+					{
+						Process.Start(new ProcessStartInfo
+						{
+							FileName = exePath,
+							UseShellExecute = true,
+							WorkingDirectory = Path.GetDirectoryName(exePath) ?? string.Empty
+						});
+					}
 				}
 				catch
 				{
@@ -1742,6 +1835,31 @@ namespace SecureAppLocker.UI
 				var sb = new StringBuilder(1024);
 				int capacity = sb.Capacity;
 				if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
+					return sb.ToString();
+			}
+			finally
+			{
+				CloseHandle(hProcess);
+			}
+
+			return string.Empty;
+		}
+
+		private static string TryGetProcessPackageFamilyName(int processId)
+		{
+			IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+			if (hProcess == IntPtr.Zero)
+				return string.Empty;
+
+			try
+			{
+				uint length = 0;
+				int rc = GetPackageFamilyName(hProcess, ref length, null);
+				if (rc != 122 || length <= 1)
+					return string.Empty;
+
+				var sb = new StringBuilder((int)length);
+				if (GetPackageFamilyName(hProcess, ref length, sb) == 0 && sb.Length > 0)
 					return sb.ToString();
 			}
 			finally

@@ -18,6 +18,8 @@ namespace SecureAppLocker.UI
 		private string _appKey = string.Empty;
 		private string _targetPath = string.Empty;
 		private string _displayName = string.Empty;
+		private string _aumid = string.Empty;
+		private string _iconPath = string.Empty;
 		
 		private bool _isTrustedRun = false;
 		private bool _isElevated = false;
@@ -113,7 +115,7 @@ namespace SecureAppLocker.UI
 			}
 		}
 
-		public void UpdatePrompt(string appKey, string displayName, string targetPath, bool isWindowMode = false)
+		public void UpdatePrompt(string appKey, string displayName, string targetPath, bool isWindowMode = false, string aumid = "", string iconPath = "")
 		{
 			CancelAutoUnlockCheck();
 			int sessionId = ++_promptSessionId;
@@ -124,13 +126,16 @@ namespace SecureAppLocker.UI
 			_appKey = appKey;
 			_targetPath = targetPath;
 			_displayName = displayName;
+			_aumid = aumid ?? string.Empty;
+			_iconPath = iconPath ?? string.Empty;
 			_isWindowModePrompt = isWindowMode;
 
 			UpdateAppPathText();
 
+			bool hideElevationOption = isWindowMode || !string.IsNullOrWhiteSpace(_aumid);
 			PasswordInput.Password = string.Empty;
-			RunAsAdminCheckBox.Visibility = isWindowMode ? Visibility.Collapsed : Visibility.Visible;
-			RunAsAdminCheckBox.IsChecked = !isWindowMode && _isElevated;
+			RunAsAdminCheckBox.Visibility = hideElevationOption ? Visibility.Collapsed : Visibility.Visible;
+			RunAsAdminCheckBox.IsChecked = !hideElevationOption && _isElevated;
 			_isPromptActive = true;
 
 			if (IsLockedOut())
@@ -146,7 +151,7 @@ namespace SecureAppLocker.UI
 				PasswordInput.Header = string.Empty;
 			}
 
-			ExtractAndDisplayIcon(targetPath);
+			ExtractAndDisplayIcon(targetPath, _iconPath);
 			_ = RefreshUiSettingsAsync(sessionId);
 		}
 
@@ -183,10 +188,28 @@ namespace SecureAppLocker.UI
 			}
 		}
 
-		private async void ExtractAndDisplayIcon(string targetPath)
+		private async void ExtractAndDisplayIcon(string targetPath, string iconPath = "")
 		{
 			try
 			{
+				if (!string.IsNullOrWhiteSpace(iconPath) &&
+					System.IO.File.Exists(iconPath) &&
+					(iconPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+					 iconPath.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+					 iconPath.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+					 iconPath.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase)))
+				{
+					var bmpImage = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage
+					{
+						DecodePixelWidth = 64,
+						UriSource = new Uri(iconPath, UriKind.Absolute)
+					};
+					AppIconImage.Source = bmpImage;
+					AppIconImage.Visibility = Visibility.Visible;
+					DefaultLockIcon.Visibility = Visibility.Collapsed;
+					return;
+				}
+
 				if (System.IO.File.Exists(targetPath))
 				{
 					using var sysIcon = System.Drawing.Icon.ExtractAssociatedIcon(targetPath);
@@ -540,10 +563,13 @@ namespace SecureAppLocker.UI
 
 			bool wasWindowMode = _isWindowModePrompt;
 			string appKey = _appKey;
+			string aumid = _aumid;
 			_isWindowModePrompt = false;
 
 			bool runAsAdmin = RunAsAdminCheckBox.IsChecked == true;
-			var (launchTarget, workingDir) = wasWindowMode ? (null, string.Empty) : ResolveLaunchTarget();
+			var (launchTarget, workingDir) = (wasWindowMode || !string.IsNullOrWhiteSpace(aumid))
+				? (null, string.Empty)
+				: ResolveLaunchTarget();
 
 			PasswordInput.Password = string.Empty;
 			this.AppWindow.Hide();
@@ -551,6 +577,19 @@ namespace SecureAppLocker.UI
 			if (wasWindowMode)
 			{
 				WindowModeUnlocked?.Invoke(appKey);
+			}
+			else if (!string.IsNullOrWhiteSpace(aumid))
+			{
+				try
+				{
+					System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+					{
+						FileName = "explorer.exe",
+						Arguments = $"shell:AppsFolder\\{aumid}",
+						UseShellExecute = true
+					});
+				}
+				catch { }
 			}
 			else if (!string.IsNullOrEmpty(launchTarget))
 			{

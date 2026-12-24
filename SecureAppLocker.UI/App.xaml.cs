@@ -106,7 +106,16 @@ namespace SecureAppLocker.UI
 				_mainWindow.WindowModeCancelled += k => _windowGuardManager?.OnPromptCancelled(k);
 			}
 
-			_mainWindow.UpdatePrompt(appKey, displayName, exePath, isWindowMode: true);
+			string aumid = string.Empty;
+			string iconPath = string.Empty;
+			if (_windowGuardManager != null &&
+				_windowGuardManager.TryGetAppInfo(appKey, out _, out _, out string resolvedAumid, out string resolvedIcon))
+			{
+				aumid = resolvedAumid;
+				iconPath = resolvedIcon;
+			}
+
+			_mainWindow.UpdatePrompt(appKey, displayName, exePath, isWindowMode: true, aumid: aumid, iconPath: iconPath);
 			_mainWindow.ShowAndFocus();
 		}
 
@@ -233,28 +242,37 @@ namespace SecureAppLocker.UI
 
 			if (message.StartsWith("TRIGGER|", StringComparison.Ordinal))
 			{
-				var parts = message.Split('|', 3);
+				var parts = message.Split('|', 6);
 				if (parts.Length >= 3)
 				{
 					string appKey = parts[1];
 					string targetPath = parts[2];
+					string aumid = parts.Length >= 4 ? parts[3] : string.Empty;
+					string overrideDisplayName = parts.Length >= 5 ? parts[4] : string.Empty;
+					string iconPath = parts.Length >= 6 ? parts[5] : string.Empty;
 
 					_ = Task.Run(() =>
 					{
-						string displayName = Path.GetFileNameWithoutExtension(targetPath);
-						try
+						string displayName = !string.IsNullOrWhiteSpace(overrideDisplayName)
+							? overrideDisplayName
+							: Path.GetFileNameWithoutExtension(targetPath);
+
+						if (string.IsNullOrWhiteSpace(overrideDisplayName))
 						{
-							if (File.Exists(targetPath))
+							try
 							{
-								var versionInfo = FileVersionInfo.GetVersionInfo(targetPath);
-								if (!string.IsNullOrEmpty(versionInfo.FileDescription))
+								if (File.Exists(targetPath))
 								{
-									displayName = versionInfo.FileDescription;
+									var versionInfo = FileVersionInfo.GetVersionInfo(targetPath);
+									if (!string.IsNullOrEmpty(versionInfo.FileDescription))
+									{
+										displayName = versionInfo.FileDescription;
+									}
 								}
 							}
-						}
-						catch
-						{
+							catch
+							{
+							}
 						}
 
 						dispatcherQueue?.TryEnqueue(() =>
@@ -264,7 +282,7 @@ namespace SecureAppLocker.UI
 								_mainWindow = new MainWindow { IsPersistentInstance = true };
 							}
 
-							_mainWindow.UpdatePrompt(appKey, displayName, targetPath);
+							_mainWindow.UpdatePrompt(appKey, displayName, targetPath, isWindowMode: false, aumid: aumid, iconPath: iconPath);
 							_mainWindow.ShowAndFocus();
 						});
 					});

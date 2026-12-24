@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Json.Serialization;
 
 namespace SecureAppLocker.Core
 {
@@ -27,6 +29,38 @@ namespace SecureAppLocker.Core
         public string ProductName { get; set; } = string.Empty;
         public string ExecutablePath { get; set; } = string.Empty;
         public string LockMode { get; set; } = "Process";
+        public string Aumid { get; set; } = string.Empty;
+        public string PackageFamilyName { get; set; } = string.Empty;
+        public string IconPath { get; set; } = string.Empty;
+
+        [JsonIgnore]
+        public bool IsStoreApp =>
+            !string.IsNullOrWhiteSpace(PackageFamilyName) ||
+            !string.IsNullOrWhiteSpace(Aumid);
+
+        public string GetEffectivePackageFamilyName()
+        {
+            if (!string.IsNullOrWhiteSpace(PackageFamilyName))
+                return PackageFamilyName.Trim();
+
+            if (!string.IsNullOrWhiteSpace(Aumid))
+            {
+                int bang = Aumid.IndexOf('!');
+                if (bang > 0)
+                    return Aumid.Substring(0, bang).Trim();
+            }
+
+            return string.Empty;
+        }
+
+        public string GetAppKey()
+        {
+            string pfn = GetEffectivePackageFamilyName();
+            if (!string.IsNullOrEmpty(pfn))
+                return $"pfn:{pfn.ToLowerInvariant()}";
+
+            return Path.GetFileNameWithoutExtension(Name ?? string.Empty).ToLowerInvariant();
+        }
     }
 
     public class AuditLogEntry

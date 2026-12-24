@@ -64,6 +64,9 @@ namespace SecureAppLocker.Service
 		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
 		private static extern bool CloseHandle(IntPtr hObject);
 
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+		private static extern int GetPackageFamilyName(IntPtr hProcess, ref uint packageFamilyNameLength, System.Text.StringBuilder? packageFamilyName);
+
 		private const uint MAXIMUM_ALLOWED = 0x02000000;
 		private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
 		private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
@@ -542,13 +545,32 @@ namespace SecureAppLocker.Service
 			if (procName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
 				return false;
 
+			if (activeApps.Any(a => a.IsStoreApp))
+			{
+				string pfn = TryGetProcessPackageFamilyName(p);
+				if (!string.IsNullOrEmpty(pfn))
+				{
+					var storeMatch = activeApps.FirstOrDefault(a =>
+						a.IsStoreApp &&
+						a.GetEffectivePackageFamilyName().Equals(pfn, StringComparison.OrdinalIgnoreCase));
+
+					if (storeMatch != null)
+					{
+						matchedRule = storeMatch;
+						matchedAppKey = storeMatch.GetAppKey();
+						return true;
+					}
+				}
+			}
+
 			var directMatch = activeApps.FirstOrDefault(a =>
+				!a.IsStoreApp &&
 				procName.Equals(Path.GetFileNameWithoutExtension(a.Name), StringComparison.OrdinalIgnoreCase));
 
 			if (directMatch != null)
 			{
 				matchedRule = directMatch;
-				matchedAppKey = Path.GetFileNameWithoutExtension(directMatch.Name).ToLowerInvariant();
+				matchedAppKey = directMatch.GetAppKey();
 				return true;
 			}
 
@@ -557,14 +579,15 @@ namespace SecureAppLocker.Service
 			{
 				var meta = GetCachedProcessMetadata(procPath);
 				var metaMatch = activeApps.FirstOrDefault(a =>
-					(!string.IsNullOrWhiteSpace(a.OriginalFileName) && meta.OriginalFileName.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
-					(!string.IsNullOrWhiteSpace(a.ProductName) && meta.ProductName.Equals(a.ProductName, StringComparison.OrdinalIgnoreCase)) ||
-					(!string.IsNullOrWhiteSpace(a.Name) && meta.FileName.Equals(a.Name, StringComparison.OrdinalIgnoreCase)));
+					!a.IsStoreApp &&
+					((!string.IsNullOrWhiteSpace(a.OriginalFileName) && meta.OriginalFileName.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
+					 (!string.IsNullOrWhiteSpace(a.ProductName) && meta.ProductName.Equals(a.ProductName, StringComparison.OrdinalIgnoreCase)) ||
+					 (!string.IsNullOrWhiteSpace(a.Name) && meta.FileName.Equals(a.Name, StringComparison.OrdinalIgnoreCase))));
 
 				if (metaMatch != null)
 				{
 					matchedRule = metaMatch;
-					matchedAppKey = Path.GetFileNameWithoutExtension(metaMatch.Name).ToLowerInvariant();
+					matchedAppKey = metaMatch.GetAppKey();
 					return true;
 				}
 			}
@@ -1014,7 +1037,7 @@ namespace SecureAppLocker.Service
 									else
 									{
 										_knownPids.TryAdd(p.Id, 1);
-										HandleDetectedProcess(p, matchedAppKey, matchedProcName);
+										HandleDetectedProcess(p, matchedRule, matchedAppKey, matchedProcName);
 									}
 								}
 								else
@@ -1152,7 +1175,7 @@ namespace SecureAppLocker.Service
 			}
 		}
 
-		private void HandleDetectedProcess(Process p, string appKey, string procName)
+		private void HandleDetectedProcess(Process p, AppLockRule matchedRule, string appKey, string procName)
 		{
 			try
 			{
@@ -1326,7 +1349,7 @@ namespace SecureAppLocker.Service
 					LogManager.WriteLog("KILLED", procName, $"Path: {targetPath}");
 				}
 
-				TriggerPasswordUI(appKey, targetPath);
+				TriggerPasswordUI(appKey, targetPath, matchedRule);
 			}
 			catch (Exception ex)
 			{
@@ -1334,14 +1357,22 @@ namespace SecureAppLocker.Service
 			}
 		}
 
-		private void TriggerPasswordUI(string appKey, string targetPath)
+		private void TriggerPasswordUI(string appKey, string targetPath, AppLockRule? rule = null)
 		{
 			_activePrompts[appKey] = DateTime.Now.AddMinutes(2);
 			_pendingApps[appKey] = new AppInfo { FilePath = targetPath };
 
+			string aumid = rule?.Aumid?.Replace('|', ' ') ?? string.Empty;
+			string displayName = (rule != null && rule.IsStoreApp && !string.IsNullOrWhiteSpace(rule.ProductName))
+				? rule.ProductName.Replace('|', ' ')
+				: string.Empty;
+			string iconPath = rule?.IconPath?.Replace('|', ' ') ?? string.Empty;
+
 			_ = Task.Run(async () =>
 			{
-				string message = $"TRIGGER|{appKey}|{targetPath}";
+				string message = string.IsNullOrEmpty(aumid)
+					? $"TRIGGER|{appKey}|{targetPath}"
+					: $"TRIGGER|{appKey}|{targetPath}|{aumid}|{displayName}|{iconPath}";
 				bool success = await SendToTriggerPipeAsync(message, connectTimeoutMs: 1500, maxRetries: 3, retryDelayMs: 300);
 
 				if (success)
@@ -2057,6 +2088,9 @@ namespace SecureAppLocker.Service
 			public string OriginalFileName { get; set; } = string.Empty;
 			public string ProductName { get; set; } = string.Empty;
 			public string ExecutablePath { get; set; } = string.Empty;
+			public string Aumid { get; set; } = string.Empty;
+			public string PackageFamilyName { get; set; } = string.Empty;
+			public string IconPath { get; set; } = string.Empty;
 		}
 
 		private sealed class WindowGuardConfigDto
@@ -2122,11 +2156,14 @@ namespace SecureAppLocker.Service
 				.Where(a => a.IsEnabled && string.Equals(a.LockMode, "Window", StringComparison.OrdinalIgnoreCase))
 				.Select(a => new WindowGuardRuleDto
 				{
-					AppKey = Path.GetFileNameWithoutExtension(a.Name).ToLowerInvariant(),
+					AppKey = a.GetAppKey(),
 					Name = a.Name,
 					OriginalFileName = a.OriginalFileName,
 					ProductName = a.ProductName,
-					ExecutablePath = a.ExecutablePath
+					ExecutablePath = a.ExecutablePath,
+					Aumid = a.Aumid,
+					PackageFamilyName = a.GetEffectivePackageFamilyName(),
+					IconPath = a.IconPath
 				})
 				.ToList();
 
@@ -2176,7 +2213,7 @@ namespace SecureAppLocker.Service
 				var matchingRule = currentConfig.ProtectedApps.FirstOrDefault(a =>
 					a.IsEnabled &&
 					string.Equals(a.LockMode, "Window", StringComparison.OrdinalIgnoreCase) &&
-					Path.GetFileNameWithoutExtension(a.Name).Equals(appKey, StringComparison.OrdinalIgnoreCase));
+					a.GetAppKey().Equals(appKey, StringComparison.OrdinalIgnoreCase));
 
 				if (matchingRule == null)
 					return;
@@ -2186,21 +2223,32 @@ namespace SecureAppLocker.Service
 					return;
 
 				string livePath = TryGetProcessImagePath(proc);
-				string procFileName = !string.IsNullOrEmpty(livePath) ? Path.GetFileName(livePath) : (proc.ProcessName + ".exe");
-				bool processMatchesRule =
-					procFileName.Equals(matchingRule.Name, StringComparison.OrdinalIgnoreCase) ||
-					(!string.IsNullOrWhiteSpace(matchingRule.OriginalFileName) && procFileName.Equals(matchingRule.OriginalFileName, StringComparison.OrdinalIgnoreCase));
+				bool processMatchesRule;
 
-				if (!processMatchesRule && !string.IsNullOrEmpty(livePath) && File.Exists(livePath))
+				if (matchingRule.IsStoreApp)
 				{
-					try
+					string livePfn = TryGetProcessPackageFamilyName(proc);
+					processMatchesRule = !string.IsNullOrEmpty(livePfn) &&
+						livePfn.Equals(matchingRule.GetEffectivePackageFamilyName(), StringComparison.OrdinalIgnoreCase);
+				}
+				else
+				{
+					string procFileName = !string.IsNullOrEmpty(livePath) ? Path.GetFileName(livePath) : (proc.ProcessName + ".exe");
+					processMatchesRule =
+						procFileName.Equals(matchingRule.Name, StringComparison.OrdinalIgnoreCase) ||
+						(!string.IsNullOrWhiteSpace(matchingRule.OriginalFileName) && procFileName.Equals(matchingRule.OriginalFileName, StringComparison.OrdinalIgnoreCase));
+
+					if (!processMatchesRule && !string.IsNullOrEmpty(livePath) && File.Exists(livePath))
 					{
-						var vi = FileVersionInfo.GetVersionInfo(livePath);
-						processMatchesRule =
-							(!string.IsNullOrWhiteSpace(matchingRule.OriginalFileName) && string.Equals(vi.OriginalFilename, matchingRule.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
-							(!string.IsNullOrWhiteSpace(matchingRule.ProductName) && string.Equals(vi.ProductName, matchingRule.ProductName, StringComparison.OrdinalIgnoreCase));
+						try
+						{
+							var vi = FileVersionInfo.GetVersionInfo(livePath);
+							processMatchesRule =
+								(!string.IsNullOrWhiteSpace(matchingRule.OriginalFileName) && string.Equals(vi.OriginalFilename, matchingRule.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
+								(!string.IsNullOrWhiteSpace(matchingRule.ProductName) && string.Equals(vi.ProductName, matchingRule.ProductName, StringComparison.OrdinalIgnoreCase));
+						}
+						catch { }
 					}
-					catch { }
 				}
 
 				if (!processMatchesRule)
@@ -2226,7 +2274,7 @@ namespace SecureAppLocker.Service
 
 				if (!suppressPrompt)
 				{
-					TriggerPasswordUI(appKey, targetPath);
+					TriggerPasswordUI(appKey, targetPath, matchingRule);
 				}
 			}
 			catch (Exception ex)
@@ -2890,6 +2938,31 @@ namespace SecureAppLocker.Service
 				var sb = new System.Text.StringBuilder(1024);
 				int capacity = sb.Capacity;
 				if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
+					return sb.ToString();
+			}
+			finally
+			{
+				CloseHandle(hProcess);
+			}
+
+			return string.Empty;
+		}
+
+		private static string TryGetProcessPackageFamilyName(Process p)
+		{
+			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, p.Id);
+			if (hProcess == IntPtr.Zero)
+				return string.Empty;
+
+			try
+			{
+				uint length = 0;
+				int rc = GetPackageFamilyName(hProcess, ref length, null);
+				if (rc != 122 || length <= 1)
+					return string.Empty;
+
+				var sb = new System.Text.StringBuilder((int)length);
+				if (GetPackageFamilyName(hProcess, ref length, sb) == 0 && sb.Length > 0)
 					return sb.ToString();
 			}
 			finally

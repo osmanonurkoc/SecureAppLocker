@@ -104,6 +104,7 @@
     "Apps.RunningNowHeader": "Şu An Çalışanlar",
     "Apps.InstalledAppsHeader": "Başlat Menüsü Uygulamaları",
     "Apps.RunningBadge": "Çalışıyor",
+    "Apps.StoreBadge": "Mağaza",
     "Apps.NoRunningApps": "Listelenmemiş çalışan masaüstü uygulaması bulunamadı.",
     "Apps.PickerNoneFound": "Eklenecek başka uygulama bulunamadı.",
     "Apps.LockModeGuideTitle": "Kilit Modları: Sıkı (Strict) ve Arka Plan Uyumlu (Background-Safe)",

@@ -104,6 +104,7 @@
     "Apps.RunningNowHeader": "Running Now",
     "Apps.InstalledAppsHeader": "Start Menu Apps",
     "Apps.RunningBadge": "Running",
+    "Apps.StoreBadge": "Store",
     "Apps.NoRunningApps": "No unlisted running desktop applications detected.",
     "Apps.PickerNoneFound": "No additional applications were found.",
     "Apps.LockModeGuideTitle": "Lock Modes: Strict vs. Background-Safe",

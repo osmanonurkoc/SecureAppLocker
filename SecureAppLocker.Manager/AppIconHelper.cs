@@ -47,6 +47,11 @@ namespace SecureAppLocker.Manager
             if (BitmapCache.TryGetValue(key, out var cached))
                 return cached;
 
+            if (IsRasterImagePath(key))
+            {
+                return await LoadImageFileAsync(key, dispatcher, preferredSize);
+            }
+
             IconPixelData? pixelData = await Task.Run(() => GetOrExtractPixels(key, preferredSize));
             if (pixelData == null)
                 return null;
@@ -295,6 +300,108 @@ namespace SecureAppLocker.Manager
             return null;
         }
 
+        private static bool IsRasterImagePath(string path)
+        {
+            return path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static async Task<ImageSource?> LoadImageFileAsync(string imagePath, DispatcherQueue dispatcher, int preferredSize)
+        {
+            if (!File.Exists(imagePath))
+                return null;
+
+            var tcs = new TaskCompletionSource<ImageSource?>();
+            bool enqueued = dispatcher.TryEnqueue(() =>
+            {
+                try
+                {
+                    if (BitmapCache.TryGetValue(imagePath, out var existing))
+                    {
+                        tcs.SetResult(existing);
+                        return;
+                    }
+
+                    var bmp = new BitmapImage
+                    {
+                        DecodePixelWidth = preferredSize,
+                        UriSource = new Uri(imagePath, UriKind.Absolute)
+                    };
+                    BitmapCache[imagePath] = bmp;
+                    tcs.SetResult(bmp);
+                }
+                catch
+                {
+                    tcs.SetResult(null);
+                }
+            });
+
+            return enqueued ? await tcs.Task : null;
+        }
+
+        public static string? ResolvePackageLogoPath(string installPath, string? relativeLogoPath)
+        {
+            if (string.IsNullOrWhiteSpace(installPath) || string.IsNullOrWhiteSpace(relativeLogoPath))
+                return null;
+
+            try
+            {
+                string cleaned = relativeLogoPath.Trim().Replace('/', '\\').TrimStart('\\');
+                string direct = Path.Combine(installPath, cleaned);
+                if (File.Exists(direct))
+                    return direct;
+
+                string? dir = Path.GetDirectoryName(direct);
+                string baseName = Path.GetFileNameWithoutExtension(direct);
+                string ext = Path.GetExtension(direct);
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || string.IsNullOrWhiteSpace(baseName))
+                    return null;
+
+                string pattern = string.IsNullOrEmpty(ext) ? $"{baseName}.*" : $"{baseName}.*{ext}";
+                string? bestPath = null;
+                int bestScore = int.MinValue;
+
+                foreach (string candidate in Directory.EnumerateFiles(dir, pattern))
+                {
+                    string name = Path.GetFileName(candidate);
+                    int score = 0;
+
+                    if (name.Contains("contrast-", StringComparison.OrdinalIgnoreCase))
+                        score -= 100;
+                    if (name.Contains("altform-unplated", StringComparison.OrdinalIgnoreCase))
+                        score += 50;
+                    if (name.Contains("altform-lightunplated", StringComparison.OrdinalIgnoreCase))
+                        score += 20;
+                    if (name.Contains("targetsize-48", StringComparison.OrdinalIgnoreCase))
+                        score += 45;
+                    else if (name.Contains("targetsize-64", StringComparison.OrdinalIgnoreCase) || name.Contains("targetsize-32", StringComparison.OrdinalIgnoreCase))
+                        score += 35;
+                    else if (name.Contains("scale-200", StringComparison.OrdinalIgnoreCase))
+                        score += 40;
+                    else if (name.Contains("scale-150", StringComparison.OrdinalIgnoreCase))
+                        score += 30;
+                    else if (name.Contains("scale-125", StringComparison.OrdinalIgnoreCase))
+                        score += 25;
+                    else if (name.Contains("scale-100", StringComparison.OrdinalIgnoreCase))
+                        score += 20;
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestPath = candidate;
+                    }
+                }
+
+                return bestPath;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         internal static string? TryGetProcessImagePath(int processId)
         {
             IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, processId);
@@ -306,6 +413,31 @@ namespace SecureAppLocker.Manager
                 var sb = new StringBuilder(1024);
                 int capacity = sb.Capacity;
                 if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
+                    return sb.ToString();
+            }
+            finally
+            {
+                CloseHandle(hProcess);
+            }
+
+            return null;
+        }
+
+        internal static string? TryGetProcessPackageFamilyName(int processId)
+        {
+            IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+            if (hProcess == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                uint length = 0;
+                int rc = GetPackageFamilyName(hProcess, ref length, null);
+                if (rc != 122 || length <= 1)
+                    return null;
+
+                var sb = new StringBuilder((int)length);
+                if (GetPackageFamilyName(hProcess, ref length, sb) == 0 && sb.Length > 0)
                     return sb.ToString();
             }
             finally
@@ -638,5 +770,8 @@ namespace SecureAppLocker.Manager
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetPackageFamilyName(IntPtr hProcess, ref uint packageFamilyNameLength, StringBuilder? packageFamilyName);
     }
 }
