@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="860" src="assets/banner.png" alt="SecureAppLocker">
+<img title="" src="/Assets/banner.png" alt="SecureAppLocker" width="860" />
 
 A lightweight, **fail-secure** system-level application locker for Windows built with **WinUI 3** and a background NT Service (`SYSTEM`). Lock Win32, portable, and Microsoft Store apps behind a master password or hardware USB key.
 
@@ -11,7 +11,7 @@ A lightweight, **fail-secure** system-level application locker for Windows built
 [![WinUI 3](https://img.shields.io/badge/WinUI-3-d99a00?style=flat&labelColor=1b1b1b)](#screenshots)
 [![MIT](https://img.shields.io/badge/license-MIT-d99a00?style=flat&labelColor=1b1b1b)](LICENSE)
 
-<a href="https://github.com/osmanonurkoc/SecureAppLocker/releases/latest"><img height="58" src="assets/download.png" alt="Download the latest release"></a>
+<a href="https://github.com/osmanonurkoc/SecureAppLocker/releases/latest"><img title="" src="/Assets/download.png" alt="Download the latest release" height="58" /></a>
 
 [What it protects against](#what-it-protects-against) · [Screenshots](#screenshots) · [Features](#features) · [Setup](#setup) · [How it works](#how-it-works) · [Translations](#translations)
 
@@ -218,4 +218,5 @@ Bug reports, feature ideas, translations, and pull requests are welcome. For bug
 ---
 
 <sub>[MIT License](LICENSE) · Created by [@osmanonurkoc](https://osmanonurkoc.com)</sub>
+
 </div>
