@@ -10,6 +10,7 @@ namespace SecureAppLocker.Core
         public string OriginalFileName { get; set; } = string.Empty;
         public string ProductName { get; set; } = string.Empty;
         public string ExecutablePath { get; set; } = string.Empty;
+        public string LockMode { get; set; } = "Process";
     }
 
     public class AuditLogEntry
@@ -57,5 +58,7 @@ namespace SecureAppLocker.Core
         public bool EnableFailedAttemptLockout { get; set; } = true;
         public int MaxFailedAttempts { get; set; } = 5;
         public int LockoutDurationMinutes { get; set; } = 5;
+        public bool ShowMaskedNotificationAlerts { get; set; } = true;
+        public bool LockModeGuideDismissed { get; set; } = false;
     }
 }

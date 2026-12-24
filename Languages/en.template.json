@@ -44,6 +44,8 @@
     "Tray.StatusUsbActiveNamed": "USB Key: {0}",
     "Tray.OpenManager": "Open Manager",
     "Tray.LockNow": "Lock Now",
+    "Tray.MaskedNotificationBody": "New notification (content locked). Click to unlock.",
+    "Tray.MaskedNotificationBodyCount": "{0} new notifications (content locked). Click to unlock.",
 
     "Nav.Apps": "Apps",
     "Nav.Protection": "Protection",
@@ -104,6 +106,12 @@
     "Apps.RunningBadge": "Running",
     "Apps.NoRunningApps": "No unlisted running desktop applications detected.",
     "Apps.PickerNoneFound": "No additional applications were found.",
+    "Apps.LockModeGuideTitle": "Lock Modes: Strict vs. Background-Safe",
+    "Apps.LockModeGuideMessage": "Strict (Process) terminates apps on launch for maximum privacy. Background-Safe (Window) keeps startup/tray apps running while hiding their windows and custom popups behind your password. For native Windows toast notifications (e.g. WhatsApp or Discord with OS alerts), disable message previews in the app's settings or use Strict mode.",
+    "Apps.LockModeStrict": "Strict",
+    "Apps.LockModeBackground": "Background-Safe",
+    "Apps.LockModeStrictTooltip": "Strict (Process): Terminates the application immediately on launch until unlocked. Best for browsers, games, and maximum privacy.",
+    "Apps.LockModeBackgroundTooltip": "Background-Safe (Window): Keeps startup and tray apps running in the background while hiding their windows and custom popups behind your password. For native Windows toast notifications, disable message previews in the app's settings or use Strict mode.",
 
     "Protection.MasterSwitch": "Master Protection Switch",
     "Protection.MasterSwitchDesc": "Arm or disarm all configured application locks globally.",
@@ -144,6 +152,10 @@
     "Protection.LockoutEnabledMsg": "Failed attempt lockout enabled.",
     "Protection.LockoutDisabledMsg": "Failed attempt lockout disabled.",
     "Protection.LockoutSettingsSaved": "Lockout settings saved successfully.",
+    "Protection.MaskedAlertsTitle": "Masked Notification Alerts",
+    "Protection.MaskedAlertsDesc": "When Background-Safe mode hides an app's own notification popup, show a privacy-masked Windows alert so you know a notification arrived without exposing its content. When disabled, app notification popups stay silently hidden while locked.",
+    "Protection.MaskedAlertsEnabledMsg": "Masked notification alerts enabled.",
+    "Protection.MaskedAlertsDisabledMsg": "Masked notification alerts disabled.",
 
     "UsbKeys.Title": "Hardware USB Key",
     "UsbKeys.Description": "Plug in a registered USB drive to bypass password prompts. Removing it immediately resets all unlock caches.",

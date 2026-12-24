@@ -12,6 +12,7 @@ using System.Text.RegularExpressions;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
@@ -338,6 +339,8 @@ namespace SecureAppLocker.Manager
                     tempConfig.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
                     tempConfig.MaxFailedAttempts = _config.MaxFailedAttempts;
                     tempConfig.LockoutDurationMinutes = _config.LockoutDurationMinutes;
+                    tempConfig.ShowMaskedNotificationAlerts = _config.ShowMaskedNotificationAlerts;
+                    tempConfig.LockModeGuideDismissed = _config.LockModeGuideDismissed;
                     tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -428,6 +431,16 @@ namespace SecureAppLocker.Manager
                 AutoUnlockSwitch.Toggled -= AutoUnlockSwitch_Toggled;
                 AutoUnlockSwitch.IsOn = _config.AutoUnlockOnMatch;
                 AutoUnlockSwitch.Toggled += AutoUnlockSwitch_Toggled;
+            }
+            if (MaskedAlertsSwitch != null)
+            {
+                MaskedAlertsSwitch.Toggled -= MaskedAlertsSwitch_Toggled;
+                MaskedAlertsSwitch.IsOn = _config.ShowMaskedNotificationAlerts;
+                MaskedAlertsSwitch.Toggled += MaskedAlertsSwitch_Toggled;
+            }
+            if (LockModeGuideInfoBar != null)
+            {
+                LockModeGuideInfoBar.IsOpen = !_config.LockModeGuideDismissed;
             }
             if (LockoutSwitch != null)
             {
@@ -1719,6 +1732,59 @@ namespace SecureAppLocker.Manager
             {
                 AppsEmptySearchText.Text = LocalizationManager.T("Apps.NoSearchResults", "No matching applications found.");
             }
+            if (LockModeGuideInfoBar != null)
+            {
+                LockModeGuideInfoBar.Title = LocalizationManager.T("Apps.LockModeGuideTitle", "Lock Modes: Strict vs. Background-Safe");
+                LockModeGuideInfoBar.Message = LocalizationManager.T(
+                    "Apps.LockModeGuideMessage",
+                    "Strict (Process) terminates apps on launch for maximum privacy. Background-Safe (Window) keeps startup/tray apps running while hiding their windows and custom popups behind your password. For native Windows toast notifications (e.g. WhatsApp or Discord with OS alerts), disable message previews in the app's settings or use Strict mode.");
+            }
+
+            foreach (var item in _appItemMap.Values)
+            {
+                item.RefreshLocalization();
+            }
+        }
+
+        private async void LockModeGuideInfoBar_CloseButtonClick(InfoBar sender, object args)
+        {
+            if (_config.LockModeGuideDismissed)
+                return;
+
+            _config.LockModeGuideDismissed = true;
+            try
+            {
+                var freshConfig = ConfigManager.LoadConfig();
+                freshConfig.LockModeGuideDismissed = true;
+                await ConfigManager.SaveConfigViaIPCAsync(freshConfig);
+            }
+            catch
+            {
+            }
+        }
+
+        private void AppLockModeStrict_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is ToggleButton tb && tb.Tag is AppLockListItem item)
+            {
+                item.LockMode = "Process";
+                if (tb.IsChecked != true)
+                {
+                    DispatcherQueue.TryEnqueue(item.NotifyLockModeChanged);
+                }
+            }
+        }
+
+        private void AppLockModeWindow_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is ToggleButton tb && tb.Tag is AppLockListItem item)
+            {
+                item.LockMode = "Window";
+                if (tb.IsChecked != true)
+                {
+                    DispatcherQueue.TryEnqueue(item.NotifyLockModeChanged);
+                }
+            }
         }
 
         private void AppsSearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
@@ -2062,6 +2128,19 @@ namespace SecureAppLocker.Manager
                 await SaveConfigAndNotifyAsync(_config.AutoUnlockOnMatch
                     ? LocalizationManager.T("Protection.AutoUnlockEnabledMsg", "Auto-unlock on password match enabled.")
                     : LocalizationManager.T("Protection.AutoUnlockDisabledMsg", "Auto-unlock on password match disabled."));
+            }
+        }
+
+        private async void MaskedAlertsSwitch_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_config == null || MaskedAlertsSwitch == null) return;
+
+            if (_config.ShowMaskedNotificationAlerts != MaskedAlertsSwitch.IsOn)
+            {
+                _config.ShowMaskedNotificationAlerts = MaskedAlertsSwitch.IsOn;
+                await SaveConfigAndNotifyAsync(_config.ShowMaskedNotificationAlerts
+                    ? LocalizationManager.T("Protection.MaskedAlertsEnabledMsg", "Masked notification alerts enabled.")
+                    : LocalizationManager.T("Protection.MaskedAlertsDisabledMsg", "Masked notification alerts disabled."));
             }
         }
 
@@ -2424,7 +2503,8 @@ namespace SecureAppLocker.Manager
                     Language = activeConfig.Language,
                     EnableFailedAttemptLockout = activeConfig.EnableFailedAttemptLockout,
                     MaxFailedAttempts = Math.Clamp(activeConfig.MaxFailedAttempts, 3, 20),
-                    LockoutDurationMinutes = Math.Clamp(activeConfig.LockoutDurationMinutes, 1, 60)
+                    LockoutDurationMinutes = Math.Clamp(activeConfig.LockoutDurationMinutes, 1, 60),
+                    ShowMaskedNotificationAlerts = activeConfig.ShowMaskedNotificationAlerts
                 };
 
                 string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
@@ -2478,7 +2558,8 @@ namespace SecureAppLocker.Manager
                         IsEnabled = app.IsEnabled,
                         OriginalFileName = (app.OriginalFileName ?? string.Empty).Trim(),
                         ProductName = (app.ProductName ?? string.Empty).Trim(),
-                        ExecutablePath = (app.ExecutablePath ?? string.Empty).Trim()
+                        ExecutablePath = (app.ExecutablePath ?? string.Empty).Trim(),
+                        LockMode = string.Equals(app.LockMode, "Window", StringComparison.OrdinalIgnoreCase) ? "Window" : "Process"
                     };
 
                     if (backup.SystemHardeningEnabled && IsSystemToolRule(clean))
@@ -2602,6 +2683,7 @@ namespace SecureAppLocker.Manager
                     freshConfig.EnableFailedAttemptLockout = backup.EnableFailedAttemptLockout;
                     freshConfig.MaxFailedAttempts = Math.Clamp(backup.MaxFailedAttempts, 3, 20);
                     freshConfig.LockoutDurationMinutes = Math.Clamp(backup.LockoutDurationMinutes, 1, 60);
+                    freshConfig.ShowMaskedNotificationAlerts = backup.ShowMaskedNotificationAlerts;
                 }
                 else
                 {
@@ -2698,6 +2780,8 @@ namespace SecureAppLocker.Manager
             tempConfig.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
             tempConfig.MaxFailedAttempts = _config.MaxFailedAttempts;
             tempConfig.LockoutDurationMinutes = _config.LockoutDurationMinutes;
+            tempConfig.ShowMaskedNotificationAlerts = _config.ShowMaskedNotificationAlerts;
+            tempConfig.LockModeGuideDismissed = _config.LockModeGuideDismissed;
             tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -2871,6 +2955,8 @@ namespace SecureAppLocker.Manager
                 freshConfig.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
                 freshConfig.MaxFailedAttempts = Math.Clamp(_config.MaxFailedAttempts, 3, 20);
                 freshConfig.LockoutDurationMinutes = Math.Clamp(_config.LockoutDurationMinutes, 1, 60);
+                freshConfig.ShowMaskedNotificationAlerts = _config.ShowMaskedNotificationAlerts;
+                freshConfig.LockModeGuideDismissed = _config.LockModeGuideDismissed;
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -3153,6 +3239,64 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        public string LockMode
+        {
+            get => string.Equals(Rule.LockMode, "Window", StringComparison.OrdinalIgnoreCase) ? "Window" : "Process";
+            set
+            {
+                string normalized = string.Equals(value, "Window", StringComparison.OrdinalIgnoreCase) ? "Window" : "Process";
+                if (!string.Equals(Rule.LockMode, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    Rule.LockMode = normalized;
+                    NotifyLockModeChanged();
+                }
+            }
+        }
+
+        public bool IsStrictMode
+        {
+            get => !IsWindowMode;
+            set
+            {
+                if (value) LockMode = "Process";
+            }
+        }
+
+        public bool IsWindowMode
+        {
+            get => string.Equals(Rule.LockMode, "Window", StringComparison.OrdinalIgnoreCase);
+            set
+            {
+                if (value) LockMode = "Window";
+            }
+        }
+
+        public void NotifyLockModeChanged()
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LockMode)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsStrictMode)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsWindowMode)));
+        }
+
+        public string StrictModeLabel => LocalizationManager.T("Apps.LockModeStrict", "Strict");
+        public string WindowModeLabel => LocalizationManager.T("Apps.LockModeBackground", "Background-Safe");
+
+        public string StrictModeTooltip => LocalizationManager.T(
+            "Apps.LockModeStrictTooltip",
+            "Strict (Process): Terminates the application immediately on launch until unlocked. Best for browsers, games, and maximum privacy.");
+
+        public string WindowModeTooltip => LocalizationManager.T(
+            "Apps.LockModeBackgroundTooltip",
+            "Background-Safe (Window): Keeps startup and tray apps running in the background while hiding their windows and custom popups behind your password. For native Windows toast notifications, disable message previews in the app's settings or use Strict mode.");
+
+        public void RefreshLocalization()
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StrictModeLabel)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(WindowModeLabel)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StrictModeTooltip)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(WindowModeTooltip)));
+        }
+
         public Microsoft.UI.Xaml.Media.ImageSource? Icon
         {
             get => _icon;
@@ -3272,5 +3416,6 @@ namespace SecureAppLocker.Manager
         public bool EnableFailedAttemptLockout { get; set; } = true;
         public int MaxFailedAttempts { get; set; } = 5;
         public int LockoutDurationMinutes { get; set; } = 5;
+        public bool ShowMaskedNotificationAlerts { get; set; } = true;
     }
 }

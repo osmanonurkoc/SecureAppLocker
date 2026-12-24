@@ -21,7 +21,11 @@ namespace SecureAppLocker.UI
 		
 		private bool _isTrustedRun = false;
 		private bool _isElevated = false;
+		private bool _isWindowModePrompt = false;
 		private bool _autoUnlockOnMatch = false;
+
+		public event Action<string>? WindowModeUnlocked;
+		public event Action<string>? WindowModeCancelled;
 		private bool _isVerifying = false;
 		private bool _isPromptActive = false;
 		private CancellationTokenSource? _autoUnlockCts;
@@ -42,13 +46,7 @@ namespace SecureAppLocker.UI
 		private static extern IntPtr GetForegroundWindow();
 
 		[DllImport("user32.dll")]
-		private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-		[DllImport("kernel32.dll")]
-		private static extern uint GetCurrentThreadId();
-
-		[DllImport("user32.dll")]
-		private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+		private static extern IntPtr GetShellWindow();
 
 		[DllImport("user32.dll")]
 		private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -115,7 +113,7 @@ namespace SecureAppLocker.UI
 			}
 		}
 
-		public void UpdatePrompt(string appKey, string displayName, string targetPath)
+		public void UpdatePrompt(string appKey, string displayName, string targetPath, bool isWindowMode = false)
 		{
 			CancelAutoUnlockCheck();
 			int sessionId = ++_promptSessionId;
@@ -126,11 +124,13 @@ namespace SecureAppLocker.UI
 			_appKey = appKey;
 			_targetPath = targetPath;
 			_displayName = displayName;
+			_isWindowModePrompt = isWindowMode;
 
 			UpdateAppPathText();
 
 			PasswordInput.Password = string.Empty;
-			RunAsAdminCheckBox.IsChecked = _isElevated;
+			RunAsAdminCheckBox.Visibility = isWindowMode ? Visibility.Collapsed : Visibility.Visible;
+			RunAsAdminCheckBox.IsChecked = !isWindowMode && _isElevated;
 			_isPromptActive = true;
 
 			if (IsLockedOut())
@@ -275,38 +275,18 @@ namespace SecureAppLocker.UI
 			ShowWindow(hWnd, SW_SHOW);
 			SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
 
-			IntPtr fgHwnd = GetForegroundWindow();
-			uint currentThreadId = GetCurrentThreadId();
-			uint fgThreadId = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+			BringWindowToTop(hWnd);
+			SetForegroundWindow(hWnd);
 
-			bool attached = false;
-			if (fgThreadId != 0 && fgThreadId != currentThreadId)
+			if (GetForegroundWindow() != hWnd)
 			{
-				attached = AttachThreadInput(fgThreadId, currentThreadId, true);
-			}
-
-			try
-			{
+				keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+				keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
 				BringWindowToTop(hWnd);
 				SetForegroundWindow(hWnd);
-
-				if (GetForegroundWindow() != hWnd)
-				{
-					keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
-					keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
-					BringWindowToTop(hWnd);
-					SetForegroundWindow(hWnd);
-				}
-
-				SetFocus(hWnd);
 			}
-			finally
-			{
-				if (attached)
-				{
-					AttachThreadInput(fgThreadId, currentThreadId, false);
-				}
-			}
+
+			SetFocus(hWnd);
 		}
 
 		private async void FocusPasswordInput()
@@ -332,6 +312,13 @@ namespace SecureAppLocker.UI
 			_isPromptActive = false;
 			_isVerifying = false;
 			PasswordInput.Password = string.Empty;
+
+			IntPtr shell = GetShellWindow();
+			if (shell != IntPtr.Zero)
+			{
+				SetForegroundWindow(shell);
+			}
+
 			this.AppWindow.Hide();
 			
 			if (!IsPersistentInstance)
@@ -343,8 +330,13 @@ namespace SecureAppLocker.UI
 		private void MainWindow_Closed(object sender, WindowEventArgs args)
 		{
 			args.Handled = true;
-			SendIpcCommand($"CANCEL|{_appKey}");
+			bool wasWindowMode = _isWindowModePrompt;
+			string appKey = _appKey;
+			_isWindowModePrompt = false;
+			SendIpcCommand($"CANCEL|{appKey}");
 			ExitOrHide();
+			if (wasWindowMode)
+				WindowModeCancelled?.Invoke(appKey);
 		}
 
 		private async void SubmitButton_Click(object sender, RoutedEventArgs e)
@@ -394,8 +386,13 @@ namespace SecureAppLocker.UI
 
 		private void CancelButton_Click(object sender, RoutedEventArgs e)
 		{
-			SendIpcCommand($"CANCEL|{_appKey}");
+			bool wasWindowMode = _isWindowModePrompt;
+			string appKey = _appKey;
+			_isWindowModePrompt = false;
+			SendIpcCommand($"CANCEL|{appKey}");
 			ExitOrHide();
+			if (wasWindowMode)
+				WindowModeCancelled?.Invoke(appKey);
 		}
 
 		private async Task RefreshUiSettingsAsync(int sessionId)
@@ -541,13 +538,21 @@ namespace SecureAppLocker.UI
 			_isPromptActive = false;
 			_isVerifying = false;
 
+			bool wasWindowMode = _isWindowModePrompt;
+			string appKey = _appKey;
+			_isWindowModePrompt = false;
+
 			bool runAsAdmin = RunAsAdminCheckBox.IsChecked == true;
-			var (launchTarget, workingDir) = ResolveLaunchTarget();
+			var (launchTarget, workingDir) = wasWindowMode ? (null, string.Empty) : ResolveLaunchTarget();
 
 			PasswordInput.Password = string.Empty;
 			this.AppWindow.Hide();
 
-			if (!string.IsNullOrEmpty(launchTarget))
+			if (wasWindowMode)
+			{
+				WindowModeUnlocked?.Invoke(appKey);
+			}
+			else if (!string.IsNullOrEmpty(launchTarget))
 			{
 				try
 				{

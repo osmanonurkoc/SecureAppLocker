@@ -42,6 +42,9 @@ namespace SecureAppLocker.Service
 		[System.Runtime.InteropServices.DllImport("wtsapi32.dll", SetLastError = true)]
 		private static extern bool WTSQuerySessionInformation(IntPtr hServer, int sessionId, int wtsInfoClass, out IntPtr ppBuffer, out uint pBytesReturned);
 
+		[System.Runtime.InteropServices.DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+		private static extern bool WTSQuerySessionInformationW(IntPtr hServer, int sessionId, int wtsInfoClass, out IntPtr ppBuffer, out uint pBytesReturned);
+
 		[System.Runtime.InteropServices.DllImport("wtsapi32.dll", SetLastError = false)]
 		private static extern void WTSFreeMemory(IntPtr memory);
 
@@ -61,6 +64,79 @@ namespace SecureAppLocker.Service
 		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
 		private static extern bool CloseHandle(IntPtr hObject);
 
+		private const uint MAXIMUM_ALLOWED = 0x02000000;
+		private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
+		private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+
+		[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+		private struct STARTUPINFO
+		{
+			public int cb;
+			public string? lpReserved;
+			public string? lpDesktop;
+			public string? lpTitle;
+			public int dwX;
+			public int dwY;
+			public int dwXSize;
+			public int dwYSize;
+			public int dwXCountChars;
+			public int dwYCountChars;
+			public int dwFillAttribute;
+			public int dwFlags;
+			public short wShowWindow;
+			public short cbReserved2;
+			public IntPtr lpReserved2;
+			public IntPtr hStdInput;
+			public IntPtr hStdOutput;
+			public IntPtr hStdError;
+		}
+
+		[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+		private struct PROCESS_INFORMATION
+		{
+			public IntPtr hProcess;
+			public IntPtr hThread;
+			public int dwProcessId;
+			public int dwThreadId;
+		}
+
+		[System.Runtime.InteropServices.DllImport("wtsapi32.dll", SetLastError = true)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool WTSQueryUserToken(uint sessionId, out IntPtr phToken);
+
+		[System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool DuplicateTokenEx(
+			IntPtr hExistingToken,
+			uint dwDesiredAccess,
+			IntPtr lpTokenAttributes,
+			int impersonationLevel,
+			int tokenType,
+			out IntPtr phNewToken);
+
+		[System.Runtime.InteropServices.DllImport("userenv.dll", SetLastError = true)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool bInherit);
+
+		[System.Runtime.InteropServices.DllImport("userenv.dll", SetLastError = true)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool DestroyEnvironmentBlock(IntPtr lpEnvironment);
+
+		[System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool CreateProcessAsUserW(
+			IntPtr hToken,
+			string? lpApplicationName,
+			string? lpCommandLine,
+			IntPtr lpProcessAttributes,
+			IntPtr lpThreadAttributes,
+			[System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool bInheritHandles,
+			uint dwCreationFlags,
+			IntPtr lpEnvironment,
+			string? lpCurrentDirectory,
+			ref STARTUPINFO lpStartupInfo,
+			out PROCESS_INFORMATION lpProcessInformation);
+
 		private readonly ILogger<Worker> _logger;
 		private FileSystemWatcher? _configWatcher;
 
@@ -70,6 +146,7 @@ namespace SecureAppLocker.Service
 		private readonly ConcurrentDictionary<int, byte> _knownPids;
 		private readonly ConcurrentDictionary<int, string> _approvedPids;
 		private readonly ConcurrentDictionary<int, bool> _safePids;
+		private readonly ConcurrentDictionary<int, string> _windowModePids;
 		
 		private readonly ConcurrentDictionary<string, DateTime> _pendingTrustedRuns;
 		
@@ -77,13 +154,26 @@ namespace SecureAppLocker.Service
 		private readonly object _usbLock = new object();
 		private readonly object _lockoutLock = new object();
 		private readonly object _iconPathsLock = new object();
+		private readonly SemaphoreSlim _triggerPipeLock = new SemaphoreSlim(1, 1);
+		private string? _pendingTrayStatusMessage;
+		private int _pendingWindowGuardSync;
+		private int _pendingWindowGuardLockNow;
+		private int _signalPumpRunning;
 		private readonly ConcurrentDictionary<string, string> _iconPathsCache = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		private int _failedAttempts = 0;
 		private DateTime? _lockoutUntilUtc = null;
 		private volatile bool _isUsbUnlocked = false;
+		private volatile bool _isSessionLocked = false;
+		private volatile bool _uiGuardHealthy = true;
+		private DateTime _lastUiLaunchAttemptUtc = DateTime.MinValue;
 		private string _activeUsbKeyFile = string.Empty;
 		private string _activeUsbLabel = string.Empty;
 		private int _usbRecheckRequested = 1;
+		private long _configRevision = 1;
+		private long _ignoreWatcherUntilUtcTicks = 0;
+
+		private sealed record ProcessFileMeta(string FileName, string OriginalFileName, string ProductName, long LastWriteTicksUtc, long FileLength);
+		private readonly ConcurrentDictionary<string, ProcessFileMeta> _processMetaCache = new ConcurrentDictionary<string, ProcessFileMeta>(StringComparer.OrdinalIgnoreCase);
 
 		private LockerConfig _appConfig = new LockerConfig();
 
@@ -96,6 +186,7 @@ namespace SecureAppLocker.Service
 			_knownPids = new ConcurrentDictionary<int, byte>();
 			_approvedPids = new ConcurrentDictionary<int, string>();
 			_safePids = new ConcurrentDictionary<int, bool>();
+			_windowModePids = new ConcurrentDictionary<int, string>();
 			_pendingTrustedRuns = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 		}
 
@@ -113,7 +204,10 @@ namespace SecureAppLocker.Service
 				var newConfig = ConfigManager.LoadConfig();
 				Interlocked.Exchange(ref _appConfig, newConfig);
 				Interlocked.Exchange(ref _usbRecheckRequested, 1);
+				Interlocked.Increment(ref _configRevision);
+				_windowModePids.Clear();
 				NotifyTrayStatusChanged();
+				NotifyWindowGuardSync();
 				_logger.LogInformation($"Config loaded. Mode: {_appConfig.UnlockMode}, Protected Apps: {_appConfig.ProtectedApps.Count}");
 			}
 			catch (Exception ex)
@@ -138,6 +232,9 @@ namespace SecureAppLocker.Service
 
 			FileSystemEventHandler onConfigChanged = (s, e) =>
 			{
+				if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _ignoreWatcherUntilUtcTicks))
+					return;
+
 				_logger.LogInformation("Config modification detected. Hot-reloading...");
 				Thread.Sleep(300); // Give file time to close
 				LoadDynamicConfiguration();
@@ -148,10 +245,19 @@ namespace SecureAppLocker.Service
 			
 			_configWatcher.Renamed += (s, e) =>
 			{
+				if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _ignoreWatcherUntilUtcTicks))
+					return;
+
 				_logger.LogInformation("Config file renamed. Hot-reloading...");
 				Thread.Sleep(300);
 				LoadDynamicConfiguration();
 			};
+		}
+
+		private void SaveConfigLocalSuppressWatcher(LockerConfig config)
+		{
+			Interlocked.Exchange(ref _ignoreWatcherUntilUtcTicks, DateTime.UtcNow.AddMilliseconds(1500).Ticks);
+			ConfigManager.SaveConfigLocal(config);
 		}
 
 		protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -173,9 +279,10 @@ namespace SecureAppLocker.Service
 			LoadIconPathsCache();
 			SetupConfigWatcher();
 
-			// 0. Start WTS Session Lock Watcher
+			// 0. Start WTS Session Lock Watcher, USB Key Watcher & UI Companion Watchdog
 			_ = Task.Run(() => StartSessionLockWatcherAsync(stoppingToken), stoppingToken);
 			_ = Task.Run(() => StartUsbKeyWatcherAsync(stoppingToken), stoppingToken);
+			_ = Task.Run(() => StartUiWatchdogAsync(stoppingToken), stoppingToken);
 
 			// 1. Start the micro-polling process interception watcher concurrently
 			_ = Task.Run(() => StartProcessWatcherAsync(stoppingToken), stoppingToken);
@@ -212,7 +319,7 @@ namespace SecureAppLocker.Service
 							if (bytesReturned >= offset + 4)
 							{
 								int sessionFlags = System.Runtime.InteropServices.Marshal.ReadInt32(buffer, offset);
-								if (sessionFlags == 1 /* WTS_SESSIONSTATE_LOCK */)
+								if (sessionFlags == 0 /* WTS_SESSIONSTATE_LOCK (Win10/11: 0=LOCK, 1=UNLOCK) */)
 								{
 									isLocked = true;
 								}
@@ -232,12 +339,15 @@ namespace SecureAppLocker.Service
 					}
 				}
 
+				_isSessionLocked = isLocked;
+
 				if (isLocked && !wasLocked)
 				{
 					_logger.LogInformation("Windows Session Locked (WTS Polling). Invalidating all credential caches...");
 					_authCache.Clear();
 					_approvedPids.Clear();
 					NotifyTrayStatusChanged();
+					NotifyWindowGuardLockNow();
 				}
 				
 				wasLocked = isLocked;
@@ -300,6 +410,7 @@ namespace SecureAppLocker.Service
 								_activePrompts.Clear();
 								_pendingApps.Clear();
 								NotifyTrayStatusChanged();
+								NotifyWindowGuardSync();
 								_logger.LogInformation($"USB Hardware Key authenticated: {matchedRule.Label} ({matchedRule.VolumeGuid})");
 								if (currentConfig.EnableLogging)
 								{
@@ -341,6 +452,7 @@ namespace SecureAppLocker.Service
 			_authCache.Clear();
 			_approvedPids.Clear();
 			NotifyTrayStatusChanged();
+			NotifyWindowGuardLockNow();
 			_logger.LogInformation($"{reason} All unlock caches cleared.");
 			if (config.EnableLogging)
 			{
@@ -369,7 +481,7 @@ namespace SecureAppLocker.Service
 					currentConfig.PausedUntilUtc = null;
 					try
 					{
-						ConfigManager.SaveConfigLocal(currentConfig);
+						SaveConfigLocalSuppressWatcher(currentConfig);
 					}
 					catch (Exception ex)
 					{
@@ -382,6 +494,7 @@ namespace SecureAppLocker.Service
 						_approvedPids.Clear();
 						_safePids.Clear();
 						NotifyTrayStatusChanged();
+						NotifyWindowGuardLockNow();
 						NotifyManagerPauseCleared();
 						_logger.LogInformation("Timed pause expired. Protection automatically resumed.");
 						if (currentConfig.EnableLogging)
@@ -396,101 +509,107 @@ namespace SecureAppLocker.Service
 				if (currentConfig.IsActive && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
 				{
 					var activeApps = currentConfig.ProtectedApps.Where(a => a.IsEnabled).ToList();
+					bool hasPendingTrustedRuns = !_pendingTrustedRuns.IsEmpty;
+					bool hasTrustedImmunityParents = _approvedPids.Values.Any(v => v == "TRUSTED_RUN_ROOT" || v == "TRUSTED_CHILD");
 					var allProcs = Process.GetProcesses();
 
 					foreach (var p in allProcs)
 					{
 						currentTickPids.Add(p.Id);
 
-						if (_safePids.ContainsKey(p.Id) || _knownPids.ContainsKey(p.Id))
+						if (p.Id <= 4)
+						{
+							_safePids.TryAdd(p.Id, true);
+							continue;
+						}
+
+						if (_safePids.ContainsKey(p.Id) || _knownPids.ContainsKey(p.Id) || _windowModePids.ContainsKey(p.Id))
 							continue;
 
-						string procPath = string.Empty;
-						try { procPath = p.MainModule?.FileName ?? string.Empty; } catch { }
-
-						if (!string.IsNullOrEmpty(procPath) && _pendingTrustedRuns.ContainsKey(procPath))
+						string? procPath = null;
+						if (hasPendingTrustedRuns)
 						{
-							if (_pendingTrustedRuns.TryGetValue(procPath, out DateTime exp) && DateTime.Now < exp)
+							procPath = TryGetProcessImagePath(p);
+							if (!string.IsNullOrEmpty(procPath) && _pendingTrustedRuns.TryGetValue(procPath, out DateTime exp))
 							{
-								_approvedPids.TryAdd(p.Id, "TRUSTED_RUN_ROOT");
-								_safePids.TryAdd(p.Id, true);
-								_pendingTrustedRuns.TryRemove(procPath, out _);
-								
-								_logger.LogInformation($"Trusted Run started and granted full parent immunity: {procPath} (PID: {p.Id})");
-								continue;
-							}
-							else
-							{
-								_pendingTrustedRuns.TryRemove(procPath, out _);
+								if (DateTime.Now < exp)
+								{
+									_approvedPids.TryAdd(p.Id, "TRUSTED_RUN_ROOT");
+									_safePids.TryAdd(p.Id, true);
+									_pendingTrustedRuns.TryRemove(procPath, out _);
+									hasTrustedImmunityParents = true;
+
+									_logger.LogInformation($"Trusted Run started and granted full parent immunity: {procPath} (PID: {p.Id})");
+									continue;
+								}
+								else
+								{
+									_pendingTrustedRuns.TryRemove(procPath, out _);
+								}
 							}
 						}
 
-						bool inheritsImmunity = false;
-						int parentId = GetParentProcessId(p);
-						
-						if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string parentAppKey))
+						if (hasTrustedImmunityParents)
 						{
-							if (parentAppKey == "TRUSTED_RUN_ROOT" || parentAppKey == "TRUSTED_CHILD")
+							int parentId = GetParentProcessId(p);
+							if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string? parentAppKey) &&
+								(parentAppKey == "TRUSTED_RUN_ROOT" || parentAppKey == "TRUSTED_CHILD"))
 							{
 								_approvedPids.TryAdd(p.Id, "TRUSTED_CHILD");
 								_safePids.TryAdd(p.Id, true);
-								inheritsImmunity = true;
+								continue;
 							}
 						}
 
-						if (inheritsImmunity) continue;
-
-						bool isTarget = false;
+						AppLockRule? matchedRule = null;
 						string matchedAppKey = string.Empty;
 						string matchedProcName = p.ProcessName;
 
 						var directMatch = activeApps.FirstOrDefault(a =>
-							p.ProcessName.Equals(System.IO.Path.GetFileNameWithoutExtension(a.Name), StringComparison.OrdinalIgnoreCase));
+							matchedProcName.Equals(Path.GetFileNameWithoutExtension(a.Name), StringComparison.OrdinalIgnoreCase));
 
 						if (directMatch != null)
 						{
-							isTarget = true;
-							matchedAppKey = System.IO.Path.GetFileNameWithoutExtension(directMatch.Name).ToLowerInvariant();
+							matchedRule = directMatch;
+							matchedAppKey = Path.GetFileNameWithoutExtension(directMatch.Name).ToLowerInvariant();
 						}
 						else
 						{
-							try
+							procPath ??= TryGetProcessImagePath(p);
+							if (!string.IsNullOrEmpty(procPath))
 							{
-								var module = p.MainModule;
-								if (module != null)
+								var meta = GetCachedProcessMetadata(procPath);
+								var metaMatch = activeApps.FirstOrDefault(a =>
+									(!string.IsNullOrWhiteSpace(a.OriginalFileName) && meta.OriginalFileName.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
+									(!string.IsNullOrWhiteSpace(a.ProductName) && meta.ProductName.Equals(a.ProductName, StringComparison.OrdinalIgnoreCase)) ||
+									(!string.IsNullOrWhiteSpace(a.Name) && meta.FileName.Equals(a.Name, StringComparison.OrdinalIgnoreCase)));
+
+								if (metaMatch != null)
 								{
-									string filePath = module.FileName;
-									string fileName = System.IO.Path.GetFileName(filePath);
-									var vi = module.FileVersionInfo;
-
-									string originalName = vi.OriginalFilename ?? string.Empty;
-									string productName = vi.ProductName ?? string.Empty;
-
-									if (string.IsNullOrWhiteSpace(originalName) && string.IsNullOrWhiteSpace(productName))
-									{
-										originalName = fileName;
-									}
-
-									var metaMatch = activeApps.FirstOrDefault(a =>
-										(!string.IsNullOrWhiteSpace(a.OriginalFileName) && originalName.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
-										(!string.IsNullOrWhiteSpace(a.ProductName) && productName.Equals(a.ProductName, StringComparison.OrdinalIgnoreCase)) ||
-										(!string.IsNullOrWhiteSpace(a.Name) && fileName.Equals(a.Name, StringComparison.OrdinalIgnoreCase))
-									);
-
-									if (metaMatch != null)
-									{
-										isTarget = true;
-										matchedAppKey = System.IO.Path.GetFileNameWithoutExtension(metaMatch.Name).ToLowerInvariant();
-									}
+									matchedRule = metaMatch;
+									matchedAppKey = Path.GetFileNameWithoutExtension(metaMatch.Name).ToLowerInvariant();
 								}
 							}
-							catch { }
 						}
 
-						if (isTarget)
+						if (matchedRule != null)
 						{
-							_knownPids.TryAdd(p.Id, 1);
-							HandleDetectedProcess(p, matchedAppKey, matchedProcName);
+							bool isWindowMode = string.Equals(matchedRule.LockMode, "Window", StringComparison.OrdinalIgnoreCase);
+
+							if (isWindowMode && _uiGuardHealthy)
+							{
+								string livePath = procPath ?? TryGetProcessImagePath(p);
+								if (!string.IsNullOrEmpty(livePath))
+								{
+									RecordIconPath(livePath);
+								}
+								_windowModePids.TryAdd(p.Id, matchedAppKey);
+							}
+							else
+							{
+								_knownPids.TryAdd(p.Id, 1);
+								HandleDetectedProcess(p, matchedAppKey, matchedProcName);
+							}
 						}
 						else
 						{
@@ -520,6 +639,14 @@ namespace SecureAppLocker.Service
 					}
 				}
 
+				foreach (var pid in _windowModePids.Keys.ToList())
+				{
+					if (!currentTickPids.Contains(pid))
+					{
+						_windowModePids.TryRemove(pid, out _);
+					}
+				}
+
 				int delay = currentConfig.PollingIntervalMs >= 50 ? currentConfig.PollingIntervalMs : 300;
 				await Task.Delay(delay, token);
 			}
@@ -527,17 +654,25 @@ namespace SecureAppLocker.Service
 
 		private int GetParentProcessId(Process p)
 		{
+			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, p.Id);
+			if (hProcess == IntPtr.Zero)
+				return -1;
+
 			try
 			{
 				PROCESS_BASIC_INFORMATION pbi = new PROCESS_BASIC_INFORMATION();
-				int status = NtQueryInformationProcess(p.Handle, 0, ref pbi, System.Runtime.InteropServices.Marshal.SizeOf(pbi), out int returnLength);
+				int status = NtQueryInformationProcess(hProcess, 0, ref pbi, System.Runtime.InteropServices.Marshal.SizeOf(pbi), out _);
 				if (status == 0)
 				{
 					return pbi.InheritedFromUniqueProcessId.ToInt32();
 				}
 			}
-			catch 
-			{ 
+			catch
+			{
+			}
+			finally
+			{
+				CloseHandle(hProcess);
 			}
 			return -1;
 		}
@@ -767,49 +902,19 @@ namespace SecureAppLocker.Service
 
 		private void TriggerPasswordUI(string appKey, string targetPath)
 		{
-			// Mark the password prompt as triggered
 			_activePrompts[appKey] = DateTime.Now.AddMinutes(2);
 			_pendingApps[appKey] = new AppInfo { FilePath = targetPath };
 
-			Task.Run(async () =>
+			_ = Task.Run(async () =>
 			{
-				int maxRetries = 3;
-				int currentRetry = 0;
-				bool success = false;
 				string message = $"TRIGGER|{appKey}|{targetPath}";
+				bool success = await SendToTriggerPipeAsync(message, connectTimeoutMs: 1500, maxRetries: 3, retryDelayMs: 300);
 
-				while (currentRetry < maxRetries && !success)
+				if (success)
 				{
-					using (var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_TriggerPipe", PipeDirection.Out, PipeOptions.Asynchronous))
-					{
-						try
-						{
-							await pipeClient.ConnectAsync(1500);
-
-							using (var writer = new StreamWriter(pipeClient))
-							{
-								writer.AutoFlush = true;
-								await writer.WriteLineAsync(message);
-								success = true; 
-								_logger.LogInformation($"UI triggered successfully via Named Pipe for {appKey}.");
-							}
-						}
-						catch (TimeoutException)
-						{
-							currentRetry++;
-							_logger.LogInformation($"UI companion not responding (Timeout). Retry {currentRetry}/{maxRetries}...");
-							await Task.Delay(500); // Short delay before the next attempt
-						}
-						catch (Exception ex)
-						{
-							currentRetry++;
-							_logger.LogError($"Failed to contact UI companion via pipe: {ex.Message}. Retry {currentRetry}/{maxRetries}...");
-							await Task.Delay(500);
-						}
-					}
+					_logger.LogInformation($"UI triggered successfully via Named Pipe for {appKey}.");
 				}
-
-				if (!success)
+				else
 				{
 					_logger.LogWarning($"Giving up on triggering UI for {appKey}. Clearing pending prompt state.");
 					_activePrompts.TryRemove(appKey, out _);
@@ -904,6 +1009,15 @@ namespace SecureAppLocker.Service
 									return;
 								}
 
+								if (request == "GET_WINDOW_GUARD_CONFIG")
+								{
+									if (pipeServer.IsConnected)
+									{
+										await writer.WriteLineAsync(BuildWindowGuardPayload());
+									}
+									return;
+								}
+
 								if (request == "LOCK_NOW")
 								{
 									var currentConfig = _appConfig;
@@ -912,7 +1026,7 @@ namespace SecureAppLocker.Service
 										currentConfig.PausedUntilUtc = null;
 										try
 										{
-											ConfigManager.SaveConfigLocal(currentConfig);
+											SaveConfigLocalSuppressWatcher(currentConfig);
 										}
 										catch (Exception ex)
 										{
@@ -924,6 +1038,7 @@ namespace SecureAppLocker.Service
 									_approvedPids.Clear();
 									_safePids.Clear();
 									NotifyTrayStatusChanged();
+									NotifyWindowGuardLockNow();
 									NotifyManagerPauseCleared();
 									_logger.LogInformation("Manual Lock Now triggered from tray.");
 									if (currentConfig.EnableLogging)
@@ -1022,6 +1137,9 @@ namespace SecureAppLocker.Service
 													_logger.LogInformation($"Access Granted for {appKey} for {cacheDuration.TotalMinutes} minutes.");
 													if (currentConfig.EnableLogging) LogManager.WriteLog("UNLOCK_APP", appKey, $"Timeout: {configTimeout}m (Instant={configTimeout==0})");
 												}
+
+												NotifyTrayStatusChanged();
+												NotifyWindowGuardSync();
 
 												if (pipeServer.IsConnected)
 												{
@@ -1193,6 +1311,15 @@ namespace SecureAppLocker.Service
 											_logger.LogInformation($"Prompt cancelled by user. Lock cleared for: {appKey}");
 										}
 									}
+									else if (command == "HIDE_FAILED")
+									{
+										var parts = request.Split('|');
+										if (parts.Length >= 3 && int.TryParse(parts[2], out int targetPid) && targetPid > 0)
+										{
+											string appKey = parts[1].Trim().ToLowerInvariant();
+											HandleWindowHideFailedFallback(appKey, targetPid);
+										}
+									}
 								}
 							}
 						}
@@ -1269,14 +1396,17 @@ namespace SecureAppLocker.Service
 											{
 												config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
 												config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
-												ConfigManager.SaveConfigLocal(config);
+												SaveConfigLocalSuppressWatcher(config);
 												Interlocked.Exchange(ref _appConfig, config);
 												Interlocked.Exchange(ref _usbRecheckRequested, 1);
 												ResetLockoutState();
+												Interlocked.Increment(ref _configRevision);
 												_authCache.Clear();
 												_approvedPids.Clear();
 												_safePids.Clear();
+												_windowModePids.Clear();
 												NotifyTrayStatusChanged();
+												NotifyWindowGuardSync();
 												_logger.LogInformation("Configuration updated securely via IPC.");
 												if (pipeServer.IsConnected)
 												{
@@ -1355,26 +1485,14 @@ namespace SecureAppLocker.Service
 			string langCode = LocalizationManager.NormalizeCode(currentConfig.Language);
 			string escapedLabel = Uri.EscapeDataString(usbActive ? usbLabel : string.Empty);
 
-			return $"ACTIVE={(currentConfig.IsActive ? "1" : "0")};PAUSED_UNTIL={pausedUntilMs};GLOBAL_UNTIL={globalUntilMs};USB={(usbActive ? "1" : "0")};USB_LABEL={escapedLabel};LANG={langCode}";
+			bool hasActiveUnlocks = currentConfig.IsActive && _authCache.Values.Any(exp => exp > DateTime.Now);
+			return $"ACTIVE={(currentConfig.IsActive ? "1" : "0")};PAUSED_UNTIL={pausedUntilMs};GLOBAL_UNTIL={globalUntilMs};USB={(usbActive ? "1" : "0")};USB_LABEL={escapedLabel};LANG={langCode};HAS_UNLOCKS={(hasActiveUnlocks ? "1" : "0")}";
 		}
 
 		private void NotifyTrayStatusChanged()
 		{
-			string message = $"TRAY_STATUS|{BuildTrayStatusPayload()}";
-
-			_ = Task.Run(async () =>
-			{
-				try
-				{
-					using var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_TriggerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
-					await pipeClient.ConnectAsync(500);
-					using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
-					await writer.WriteLineAsync(message);
-				}
-				catch
-				{
-				}
-			});
+			Interlocked.Exchange(ref _pendingTrayStatusMessage, $"TRAY_STATUS|{BuildTrayStatusPayload()}");
+			EnsureTriggerSignalPumpRunning();
 		}
 
 		private void NotifyManagerPauseCleared()
@@ -1388,10 +1506,641 @@ namespace SecureAppLocker.Service
 					using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
 					await writer.WriteLineAsync("PAUSE_CLEARED");
 				}
+				catch (Exception ex)
+				{
+					_logger.LogDebug($"ManagerPipe PAUSE_CLEARED notification skipped: {ex.Message}");
+				}
+			});
+		}
+
+		private void NotifyWindowGuardSync()
+		{
+			Interlocked.Exchange(ref _pendingWindowGuardSync, 1);
+			EnsureTriggerSignalPumpRunning();
+		}
+
+		private void NotifyWindowGuardLockNow()
+		{
+			Interlocked.Exchange(ref _pendingWindowGuardLockNow, 1);
+			Interlocked.Exchange(ref _pendingWindowGuardSync, 0);
+			EnsureTriggerSignalPumpRunning();
+		}
+
+		private void EnsureTriggerSignalPumpRunning()
+		{
+			if (Interlocked.CompareExchange(ref _signalPumpRunning, 1, 0) != 0)
+				return;
+
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					while (true)
+					{
+						bool didWork = false;
+
+						string? trayMsg = Interlocked.Exchange(ref _pendingTrayStatusMessage, null);
+						if (!string.IsNullOrEmpty(trayMsg))
+						{
+							didWork = true;
+							await SendToTriggerPipeAsync(trayMsg, connectTimeoutMs: 800, maxRetries: 3, retryDelayMs: 100);
+						}
+
+						if (Interlocked.Exchange(ref _pendingWindowGuardLockNow, 0) == 1)
+						{
+							didWork = true;
+							await SendToTriggerPipeAsync("WINDOW_GUARD_LOCK_NOW", connectTimeoutMs: 800, maxRetries: 3, retryDelayMs: 100);
+						}
+						else if (Interlocked.Exchange(ref _pendingWindowGuardSync, 0) == 1)
+						{
+							didWork = true;
+							await SendToTriggerPipeAsync("WINDOW_GUARD_SYNC", connectTimeoutMs: 800, maxRetries: 3, retryDelayMs: 100);
+						}
+
+						if (!didWork)
+						{
+							Interlocked.Exchange(ref _signalPumpRunning, 0);
+							if (_pendingTrayStatusMessage != null ||
+								Volatile.Read(ref _pendingWindowGuardLockNow) == 1 ||
+								Volatile.Read(ref _pendingWindowGuardSync) == 1)
+							{
+								if (Interlocked.CompareExchange(ref _signalPumpRunning, 1, 0) == 0)
+									continue;
+							}
+							break;
+						}
+					}
+				}
+				catch (Exception ex)
+				{
+					Interlocked.Exchange(ref _signalPumpRunning, 0);
+					_logger.LogWarning($"TriggerPipe signal pump failed: {ex.Message}");
+				}
+			});
+		}
+
+		private async Task<bool> SendToTriggerPipeAsync(string message, int connectTimeoutMs, int maxRetries, int retryDelayMs)
+		{
+			await _triggerPipeLock.WaitAsync();
+			try
+			{
+				int sep = message.IndexOf('|');
+				string signalTag = sep > 0 ? message.Substring(0, sep) : message;
+				Exception? lastError = null;
+
+				for (int attempt = 1; attempt <= maxRetries; attempt++)
+				{
+					try
+					{
+						using var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_TriggerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
+						await pipeClient.ConnectAsync(connectTimeoutMs);
+						using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
+						await writer.WriteLineAsync(message);
+						return true;
+					}
+					catch (Exception ex)
+					{
+						lastError = ex;
+						if (attempt < maxRetries)
+						{
+							await Task.Delay(retryDelayMs);
+						}
+					}
+				}
+
+				_logger.LogWarning($"Failed to deliver TriggerPipe signal '{signalTag}' after {maxRetries} attempts: {lastError?.Message}");
+				return false;
+			}
+			finally
+			{
+				_triggerPipeLock.Release();
+			}
+		}
+
+		private sealed class WindowGuardRuleDto
+		{
+			public string AppKey { get; set; } = string.Empty;
+			public string Name { get; set; } = string.Empty;
+			public string OriginalFileName { get; set; } = string.Empty;
+			public string ProductName { get; set; } = string.Empty;
+			public string ExecutablePath { get; set; } = string.Empty;
+		}
+
+		private sealed class WindowGuardConfigDto
+		{
+			public long ConfigRevision { get; set; }
+			public bool IsActive { get; set; }
+			public bool IsPaused { get; set; }
+			public long PausedUntilUtcMs { get; set; }
+			public bool IsUsbUnlocked { get; set; }
+			public string UnlockMode { get; set; } = "AppSpecific";
+			public int TimeoutMinutes { get; set; } = 5;
+			public bool ShowMaskedNotificationAlerts { get; set; } = true;
+			public long GlobalUnlockUntilUtcMs { get; set; }
+			public Dictionary<string, long> AppUnlocksUtcMs { get; set; } = new();
+			public List<WindowGuardRuleDto> Rules { get; set; } = new();
+		}
+
+		private string BuildWindowGuardPayload()
+		{
+			var currentConfig = _appConfig;
+
+			bool usbActive;
+			string usbFile;
+			lock (_usbLock)
+			{
+				usbActive = _isUsbUnlocked;
+				usbFile = _activeUsbKeyFile;
+			}
+			usbActive = usbActive && !string.IsNullOrEmpty(usbFile) && File.Exists(usbFile);
+
+			long pausedUntilUtcMs = 0;
+			if (currentConfig.IsActive && currentConfig.PausedUntilUtc.HasValue && currentConfig.PausedUntilUtc.Value > DateTime.UtcNow)
+			{
+				pausedUntilUtcMs = new DateTimeOffset(DateTime.SpecifyKind(currentConfig.PausedUntilUtc.Value, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+			}
+			bool isPaused = pausedUntilUtcMs > 0;
+
+			long globalUntilMs = 0;
+			var appUnlocks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+			if (currentConfig.TimeoutMinutes > 0)
+			{
+				DateTime nowLocal = DateTime.Now;
+				if (string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
+					_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime gExp) &&
+					gExp > nowLocal)
+				{
+					globalUntilMs = new DateTimeOffset(gExp.ToUniversalTime()).ToUnixTimeMilliseconds();
+				}
+
+				foreach (var kvp in _authCache)
+				{
+					if (kvp.Key.Equals("GLOBAL_UNLOCK", StringComparison.OrdinalIgnoreCase))
+						continue;
+					if (kvp.Value > nowLocal)
+					{
+						appUnlocks[kvp.Key] = new DateTimeOffset(kvp.Value.ToUniversalTime()).ToUnixTimeMilliseconds();
+					}
+				}
+			}
+
+			var rules = currentConfig.ProtectedApps
+				.Where(a => a.IsEnabled && string.Equals(a.LockMode, "Window", StringComparison.OrdinalIgnoreCase))
+				.Select(a => new WindowGuardRuleDto
+				{
+					AppKey = Path.GetFileNameWithoutExtension(a.Name).ToLowerInvariant(),
+					Name = a.Name,
+					OriginalFileName = a.OriginalFileName,
+					ProductName = a.ProductName,
+					ExecutablePath = a.ExecutablePath
+				})
+				.ToList();
+
+			var dto = new WindowGuardConfigDto
+			{
+				ConfigRevision = Interlocked.Read(ref _configRevision),
+				IsActive = currentConfig.IsActive,
+				IsPaused = isPaused,
+				PausedUntilUtcMs = pausedUntilUtcMs,
+				IsUsbUnlocked = usbActive,
+				UnlockMode = currentConfig.UnlockMode,
+				TimeoutMinutes = currentConfig.TimeoutMinutes,
+				ShowMaskedNotificationAlerts = currentConfig.ShowMaskedNotificationAlerts,
+				GlobalUnlockUntilUtcMs = globalUntilMs,
+				AppUnlocksUtcMs = appUnlocks,
+				Rules = rules
+			};
+
+			return JsonSerializer.Serialize(dto, ConfigManager.JsonOptions);
+		}
+
+		private void HandleWindowHideFailedFallback(string appKey, int targetPid)
+		{
+			try
+			{
+				var currentConfig = _appConfig;
+				if (!currentConfig.IsActive)
+					return;
+
+				if (currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value)
+					return;
+
+				bool usbUnlocked = _isUsbUnlocked && !string.IsNullOrEmpty(_activeUsbKeyFile) && File.Exists(_activeUsbKeyFile);
+				if (usbUnlocked)
+					return;
+
+				if (currentConfig.TimeoutMinutes > 0)
+				{
+					if (string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
+						_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime gExp) && DateTime.Now < gExp)
+						return;
+
+					if (_authCache.TryGetValue(appKey, out DateTime aExp) && DateTime.Now < aExp)
+						return;
+				}
+
+				var matchingRule = currentConfig.ProtectedApps.FirstOrDefault(a =>
+					a.IsEnabled &&
+					string.Equals(a.LockMode, "Window", StringComparison.OrdinalIgnoreCase) &&
+					Path.GetFileNameWithoutExtension(a.Name).Equals(appKey, StringComparison.OrdinalIgnoreCase));
+
+				if (matchingRule == null)
+					return;
+
+				using var proc = Process.GetProcessById(targetPid);
+				if (proc.HasExited || proc.SessionId == 0)
+					return;
+
+				string livePath = TryGetProcessImagePath(proc);
+				string procFileName = !string.IsNullOrEmpty(livePath) ? Path.GetFileName(livePath) : (proc.ProcessName + ".exe");
+				bool processMatchesRule =
+					procFileName.Equals(matchingRule.Name, StringComparison.OrdinalIgnoreCase) ||
+					(!string.IsNullOrWhiteSpace(matchingRule.OriginalFileName) && procFileName.Equals(matchingRule.OriginalFileName, StringComparison.OrdinalIgnoreCase));
+
+				if (!processMatchesRule && !string.IsNullOrEmpty(livePath) && File.Exists(livePath))
+				{
+					try
+					{
+						var vi = FileVersionInfo.GetVersionInfo(livePath);
+						processMatchesRule =
+							(!string.IsNullOrWhiteSpace(matchingRule.OriginalFileName) && string.Equals(vi.OriginalFilename, matchingRule.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
+							(!string.IsNullOrWhiteSpace(matchingRule.ProductName) && string.Equals(vi.ProductName, matchingRule.ProductName, StringComparison.OrdinalIgnoreCase));
+					}
+					catch { }
+				}
+
+				if (!processMatchesRule)
+					return;
+
+				_windowModePids.TryRemove(targetPid, out _);
+				string targetPath = !string.IsNullOrEmpty(livePath) ? livePath : proc.ProcessName;
+
+				proc.Kill();
+				_logger.LogWarning($"UIPI hide fallback: terminated elevated process {proc.ProcessName} (PID: {targetPid}) for Window-mode rule '{appKey}'.");
+
+				if (currentConfig.EnableLogging)
+				{
+					LogManager.WriteLog("KILLED_UIPI_FALLBACK", proc.ProcessName, $"Elevated window could not be hidden; Path: {targetPath}");
+				}
+
+				bool suppressPrompt = false;
+				lock (_promptLock)
+				{
+					if (_activePrompts.TryGetValue(appKey, out DateTime exp) && DateTime.Now < exp)
+						suppressPrompt = true;
+				}
+
+				if (!suppressPrompt)
+				{
+					TriggerPasswordUI(appKey, targetPath);
+				}
+			}
+			catch (Exception ex)
+			{
+				_logger.LogDebug($"HIDE_FAILED fallback error for {appKey} (PID {targetPid}): {ex.Message}");
+			}
+		}
+
+		private async Task StartUiWatchdogAsync(CancellationToken token)
+		{
+			_logger.LogInformation("UI Companion Watchdog started (unconditional interactive session monitoring).");
+			bool uiSeenInCurrentSession = false;
+			int lastSessionId = -1;
+			int missingCount = 0;
+			int consecutiveLaunchAttempts = 0;
+
+			while (!token.IsCancellationRequested)
+			{
+				try
+				{
+					int sessionId = WTSGetActiveConsoleSessionId();
+					if (sessionId != lastSessionId)
+					{
+						lastSessionId = sessionId;
+						uiSeenInCurrentSession = false;
+						missingCount = 0;
+						consecutiveLaunchAttempts = 0;
+						_uiGuardHealthy = true;
+					}
+
+					if (sessionId <= 0 || _isSessionLocked)
+					{
+						_uiGuardHealthy = true;
+						missingCount = 0;
+						await Task.Delay(2000, token);
+						continue;
+					}
+
+					var currentConfig = _appConfig;
+					bool hasWindowRules = currentConfig.IsActive &&
+						!(currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value) &&
+						currentConfig.ProtectedApps.Any(a => a.IsEnabled && string.Equals(a.LockMode, "Window", StringComparison.OrdinalIgnoreCase));
+
+					bool uiRunning = false;
+					var uiProcs = Process.GetProcessesByName("SecureAppLocker.UI");
+					try
+					{
+						foreach (var up in uiProcs)
+						{
+							try
+							{
+								if (!up.HasExited && up.SessionId == sessionId)
+								{
+									uiRunning = true;
+									break;
+								}
+							}
+							catch { }
+						}
+					}
+					finally
+					{
+						foreach (var up in uiProcs) up.Dispose();
+					}
+
+					if (uiRunning)
+					{
+						if (!_uiGuardHealthy || consecutiveLaunchAttempts > 0)
+						{
+							_logger.LogInformation("UI Companion recovered; syncing tray status and WindowGuard.");
+							NotifyTrayStatusChanged();
+							NotifyWindowGuardSync();
+						}
+						uiSeenInCurrentSession = true;
+						missingCount = 0;
+						consecutiveLaunchAttempts = 0;
+						_uiGuardHealthy = true;
+					}
+					else
+					{
+						missingCount++;
+
+						if ((DateTime.UtcNow - _lastUiLaunchAttemptUtc).TotalSeconds >= 4)
+						{
+							_lastUiLaunchAttemptUtc = DateTime.UtcNow;
+							consecutiveLaunchAttempts++;
+
+							bool preferTaskFallback = consecutiveLaunchAttempts >= 2 && (consecutiveLaunchAttempts % 2 == 0);
+							bool launched = false;
+
+							if (!preferTaskFallback)
+							{
+								launched = TryLaunchUiInSession((uint)sessionId);
+								if (launched)
+								{
+									_logger.LogWarning($"UI Companion was not running in session {sessionId}; relaunched via CreateProcessAsUser.");
+								}
+							}
+
+							if (!launched)
+							{
+								if (TryLaunchUiViaScheduledTask((uint)sessionId))
+								{
+									_logger.LogWarning($"UI Companion was not running in session {sessionId}; relaunched via interactive scheduled task fallback.");
+								}
+							}
+						}
+
+						if (hasWindowRules && ((uiSeenInCurrentSession && missingCount >= 3) || missingCount >= 10))
+						{
+							if (_uiGuardHealthy)
+							{
+								_uiGuardHealthy = false;
+								_windowModePids.Clear();
+								_logger.LogWarning("UI Companion unavailable; activating temporary Process-Kill safety fallback for Window-mode rules.");
+								if (currentConfig.EnableLogging)
+								{
+									LogManager.WriteLog("WATCHDOG_FALLBACK", "SecureAppLocker.UI", "UI companion missing; falling back to process termination.");
+								}
+							}
+						}
+						else if (!hasWindowRules)
+						{
+							_uiGuardHealthy = true;
+						}
+					}
+				}
+				catch (OperationCanceledException)
+				{
+					break;
+				}
+				catch (Exception ex)
+				{
+					_logger.LogWarning($"UI Watchdog error: {ex.Message}");
+				}
+
+				await Task.Delay(2000, token);
+			}
+		}
+
+		private string? FindUiExecutablePath()
+		{
+			string baseDir = AppContext.BaseDirectory;
+			string[] candidates =
+			{
+				Path.Combine(baseDir, "SecureAppLocker.UI.exe"),
+				Path.GetFullPath(Path.Combine(baseDir, "..", "SecureAppLocker.UI.exe"))
+			};
+
+			foreach (string candidate in candidates)
+			{
+				if (File.Exists(candidate))
+					return candidate;
+			}
+
+			return null;
+		}
+
+		private string? TryGetSessionUserAccount(uint sessionId)
+		{
+			string userName = QueryWtsSessionString((int)sessionId, 5 /* WTSUserName */);
+			if (string.IsNullOrWhiteSpace(userName))
+				return null;
+
+			string domainName = QueryWtsSessionString((int)sessionId, 7 /* WTSDomainName */);
+			return string.IsNullOrWhiteSpace(domainName) ? userName : $"{domainName}\\{userName}";
+		}
+
+		private string QueryWtsSessionString(int sessionId, int wtsInfoClass)
+		{
+			IntPtr buffer = IntPtr.Zero;
+			try
+			{
+				if (WTSQuerySessionInformationW(IntPtr.Zero, sessionId, wtsInfoClass, out buffer, out uint bytesReturned) &&
+					buffer != IntPtr.Zero && bytesReturned > 0)
+				{
+					return System.Runtime.InteropServices.Marshal.PtrToStringUni(buffer)?.TrimEnd('\0') ?? string.Empty;
+				}
+			}
+			catch
+			{
+			}
+			finally
+			{
+				if (buffer != IntPtr.Zero)
+					WTSFreeMemory(buffer);
+			}
+
+			return string.Empty;
+		}
+
+		private bool TryLaunchUiInSession(uint sessionId)
+		{
+			string? uiPath = FindUiExecutablePath();
+			if (string.IsNullOrEmpty(uiPath))
+			{
+				_logger.LogWarning("UI Watchdog could not find SecureAppLocker.UI.exe.");
+				return false;
+			}
+
+			IntPtr userToken = IntPtr.Zero;
+			IntPtr primaryToken = IntPtr.Zero;
+			IntPtr envBlock = IntPtr.Zero;
+
+			try
+			{
+				if (!WTSQueryUserToken(sessionId, out userToken))
+				{
+					_logger.LogWarning($"WTSQueryUserToken failed for session {sessionId} (Win32={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}).");
+					return false;
+				}
+
+				if (!DuplicateTokenEx(userToken, MAXIMUM_ALLOWED, IntPtr.Zero, 2 /* SecurityImpersonation */, 1 /* TokenPrimary */, out primaryToken))
+				{
+					_logger.LogWarning($"DuplicateTokenEx failed for session {sessionId} (Win32={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}).");
+					return false;
+				}
+
+				if (!CreateEnvironmentBlock(out envBlock, primaryToken, false))
+				{
+					_logger.LogWarning($"CreateEnvironmentBlock failed for session {sessionId} (Win32={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}).");
+					envBlock = IntPtr.Zero;
+				}
+
+				var si = new STARTUPINFO
+				{
+					cb = System.Runtime.InteropServices.Marshal.SizeOf<STARTUPINFO>(),
+					lpDesktop = @"winsta0\default"
+				};
+
+				uint creationFlags = NORMAL_PRIORITY_CLASS | (envBlock != IntPtr.Zero ? CREATE_UNICODE_ENVIRONMENT : 0);
+				bool created = CreateProcessAsUserW(
+					primaryToken,
+					uiPath,
+					$"\"{uiPath}\"",
+					IntPtr.Zero,
+					IntPtr.Zero,
+					false,
+					creationFlags,
+					envBlock,
+					Path.GetDirectoryName(uiPath),
+					ref si,
+					out PROCESS_INFORMATION pi);
+
+				if (created)
+				{
+					if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+					if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+					return true;
+				}
+
+				_logger.LogWarning($"CreateProcessAsUserW failed for session {sessionId} (Win32={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}).");
+			}
+			catch (Exception ex)
+			{
+				_logger.LogWarning($"Failed to launch UI in session {sessionId}: {ex.Message}");
+			}
+			finally
+			{
+				if (envBlock != IntPtr.Zero) DestroyEnvironmentBlock(envBlock);
+				if (primaryToken != IntPtr.Zero) CloseHandle(primaryToken);
+				if (userToken != IntPtr.Zero) CloseHandle(userToken);
+			}
+
+			return false;
+		}
+
+		private bool TryLaunchUiViaScheduledTask(uint sessionId)
+		{
+			string? uiPath = FindUiExecutablePath();
+			if (string.IsNullOrEmpty(uiPath))
+				return false;
+
+			string? account = TryGetSessionUserAccount(sessionId);
+			if (string.IsNullOrWhiteSpace(account))
+			{
+				_logger.LogWarning($"Scheduled task fallback skipped: could not resolve user account for session {sessionId}.");
+				return false;
+			}
+
+			const string taskName = "SecureAppLocker_UI_Recover";
+			string schtasksPath = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
+
+			try
+			{
+				var (createExit, createErr) = RunHiddenCommand(
+					schtasksPath,
+					$"/Create /F /TN \"{taskName}\" /SC ONLOGON /RU \"{account}\" /IT /RL LIMITED /TR \"\\\"{uiPath}\\\"\"",
+					5000);
+
+				if (createExit != 0)
+				{
+					_logger.LogWarning($"schtasks /Create failed (exit={createExit}): {createErr}");
+					return false;
+				}
+
+				var (runExit, runErr) = RunHiddenCommand(schtasksPath, $"/Run /TN \"{taskName}\"", 5000);
+				if (runExit != 0)
+				{
+					_logger.LogWarning($"schtasks /Run failed (exit={runExit}): {runErr}");
+					return false;
+				}
+
+				Thread.Sleep(500);
+				return true;
+			}
+			catch (Exception ex)
+			{
+				_logger.LogWarning($"Scheduled task UI recovery failed: {ex.Message}");
+				return false;
+			}
+			finally
+			{
+				try
+				{
+					RunHiddenCommand(schtasksPath, $"/Delete /F /TN \"{taskName}\"", 3000);
+				}
 				catch
 				{
 				}
-			});
+			}
+		}
+
+		private static (int ExitCode, string ErrorText) RunHiddenCommand(string fileName, string arguments, int timeoutMs)
+		{
+			using var proc = new Process
+			{
+				StartInfo = new ProcessStartInfo
+				{
+					FileName = fileName,
+					Arguments = arguments,
+					UseShellExecute = false,
+					CreateNoWindow = true,
+					RedirectStandardOutput = true,
+					RedirectStandardError = true
+				}
+			};
+
+			proc.Start();
+			string stdErr = proc.StandardError.ReadToEnd();
+			if (!proc.WaitForExit(timeoutMs))
+			{
+				try { proc.Kill(); } catch { }
+				return (-1, "Timed out");
+			}
+
+			return (proc.ExitCode, stdErr.Trim());
 		}
 
 		private sealed class LockoutState
@@ -1635,32 +2384,87 @@ namespace SecureAppLocker.Service
 			}
 		}
 
-		private static string TryGetProcessImagePath(Process p)
+		private ProcessFileMeta GetCachedProcessMetadata(string filePath)
 		{
-			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, p.Id);
-			if (hProcess != IntPtr.Zero)
-			{
-				try
-				{
-					var sb = new System.Text.StringBuilder(1024);
-					int capacity = sb.Capacity;
-					if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
-						return sb.ToString();
-				}
-				finally
-				{
-					CloseHandle(hProcess);
-				}
-			}
+			long writeTicks = 0;
+			long fileLength = -1;
+			bool hasFileInfo = false;
 
 			try
 			{
-				return p.MainModule?.FileName ?? string.Empty;
+				var fi = new FileInfo(filePath);
+				if (fi.Exists)
+				{
+					writeTicks = fi.LastWriteTimeUtc.Ticks;
+					fileLength = fi.Length;
+					hasFileInfo = true;
+				}
 			}
 			catch
 			{
-				return string.Empty;
 			}
+
+			if (hasFileInfo &&
+				_processMetaCache.TryGetValue(filePath, out var cached) &&
+				cached.LastWriteTicksUtc == writeTicks &&
+				cached.FileLength == fileLength)
+			{
+				return cached;
+			}
+
+			string fileName = Path.GetFileName(filePath);
+			string originalName = string.Empty;
+			string productName = string.Empty;
+
+			try
+			{
+				if (hasFileInfo)
+				{
+					var vi = FileVersionInfo.GetVersionInfo(filePath);
+					originalName = vi.OriginalFilename ?? string.Empty;
+					productName = vi.ProductName ?? string.Empty;
+				}
+			}
+			catch
+			{
+			}
+
+			if (string.IsNullOrWhiteSpace(originalName) && string.IsNullOrWhiteSpace(productName))
+			{
+				originalName = fileName;
+			}
+
+			var meta = new ProcessFileMeta(fileName, originalName, productName, writeTicks, fileLength);
+			if (hasFileInfo)
+			{
+				if (_processMetaCache.Count > 2048)
+				{
+					_processMetaCache.Clear();
+				}
+				_processMetaCache[filePath] = meta;
+			}
+			return meta;
+		}
+
+		private static string TryGetProcessImagePath(Process p)
+		{
+			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, p.Id);
+			if (hProcess == IntPtr.Zero)
+				return string.Empty;
+
+			try
+			{
+				var sb = new System.Text.StringBuilder(1024);
+				int capacity = sb.Capacity;
+				if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
+					return sb.ToString();
+			}
+			finally
+			{
+				CloseHandle(hProcess);
+			}
+
+			return string.Empty;
 		}
 	}
 }

@@ -44,6 +44,8 @@
     "Tray.StatusUsbActiveNamed": "USB Anahtar: {0}",
     "Tray.OpenManager": "Yöneticiyi Aç",
     "Tray.LockNow": "Şimdi Kilitle",
+    "Tray.MaskedNotificationBody": "Yeni bildirim (içerik kilitli). Açmak için tıklayın.",
+    "Tray.MaskedNotificationBodyCount": "{0} yeni bildirim (içerik kilitli). Açmak için tıklayın.",
 
     "Nav.Apps": "Uygulamalar",
     "Nav.Protection": "Koruma",
@@ -104,6 +106,12 @@
     "Apps.RunningBadge": "Çalışıyor",
     "Apps.NoRunningApps": "Listelenmemiş çalışan masaüstü uygulaması bulunamadı.",
     "Apps.PickerNoneFound": "Eklenecek başka uygulama bulunamadı.",
+    "Apps.LockModeGuideTitle": "Kilit Modları: Sıkı (Strict) ve Arka Plan Uyumlu (Background-Safe)",
+    "Apps.LockModeGuideMessage": "Sıkı (Süreç) modu maksimum gizlilik için uygulamayı başlatılırken sonlandırır. Arka Plan Uyumlu (Pencere) modu ise başlangıç ve sistem tepsisi uygulamalarını arka planda çalışır tutarken pencerelerini ve kendi bildirim kutularını şifrenin arkasına gizler. Yerel Windows bildirimleri (ör. WhatsApp veya Discord) için uygulamanın ayarından mesaj önizlemesini kapatın ya da Sıkı modu kullanın.",
+    "Apps.LockModeStrict": "Sıkı",
+    "Apps.LockModeBackground": "Arka Plan",
+    "Apps.LockModeStrictTooltip": "Sıkı (Süreç): Uygulamayı açılır açılmaz sonlandırır ve şifre girilene kadar çalıştırmaz. Tarayıcılar, oyunlar ve maksimum gizlilik için önerilir.",
+    "Apps.LockModeBackgroundTooltip": "Arka Plan Uyumlu (Pencere): Başlangıç ve tepsi uygulamalarını arka planda yaşatır; ana pencerelerini ve kendi bildirim pencerelerini gizler. Yerel Windows bildirimleri için uygulama ayarından mesaj önizlemesini kapatın ya da Sıkı modu kullanın.",
 
     "Protection.MasterSwitch": "Ana Koruma Anahtarı",
     "Protection.MasterSwitchDesc": "Yapılandırılmış tüm uygulama kilitlerini genel olarak etkinleştirin veya devre dışı bırakın.",
@@ -144,6 +152,10 @@
     "Protection.LockoutEnabledMsg": "Hatalı deneme koruması etkinleştirildi.",
     "Protection.LockoutDisabledMsg": "Hatalı deneme koruması devre dışı bırakıldı.",
     "Protection.LockoutSettingsSaved": "Kilitleme ayarları başarıyla kaydedildi.",
+    "Protection.MaskedAlertsTitle": "Maskeli Bildirim Uyarıları",
+    "Protection.MaskedAlertsDesc": "Arka Plan Uyumlu mod bir uygulamanın kendi bildirim penceresini gizlediğinde, içeriği göstermeden yeni bildirim geldiğini haber veren maskeli bir Windows uyarısı gösterir. Devre dışı bırakıldığında uygulama bildirimleri kilitliyken sessizce gizlenir.",
+    "Protection.MaskedAlertsEnabledMsg": "Maskeli bildirim uyarıları etkinleştirildi.",
+    "Protection.MaskedAlertsDisabledMsg": "Maskeli bildirim uyarıları devre dışı bırakıldı.",
 
     "UsbKeys.Title": "Donanım USB Anahtarı",
     "UsbKeys.Description": "Parola istemlerini atlamak için kayıtlı bir USB sürücü takın. Sürücü çıkarıldığında tüm kilit açma önbellekleri anında sıfırlanır ve uygulamalar kilitlenir.",

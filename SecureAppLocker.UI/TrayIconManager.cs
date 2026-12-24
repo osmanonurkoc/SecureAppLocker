@@ -38,6 +38,13 @@ namespace SecureAppLocker.UI
 		private const uint NIF_MESSAGE = 0x00000001;
 		private const uint NIF_ICON = 0x00000002;
 		private const uint NIF_TIP = 0x00000004;
+		private const uint NIF_INFO = 0x00000010;
+
+		private const uint NIIF_USER = 0x00000004;
+		private const uint NIIF_LARGE_ICON = 0x00000020;
+		private const uint NIIF_RESPECT_QUIET_TIME = 0x00000080;
+
+		private const uint NIN_BALLOONUSERCLICK = WM_USER + 5;
 
 		private const uint MF_STRING = 0x00000000;
 		private const uint MF_GRAYED = 0x00000001;
@@ -183,10 +190,21 @@ namespace SecureAppLocker.UI
 		private DateTime? _pausedUntilUtc;
 		private DateTime? _globalUnlockUntilUtc;
 		private bool _isUsbUnlocked;
+		private bool _hasActiveUnlocks;
 		private string _usbLabel = string.Empty;
 
 		private TrayState _currentState = TrayState.Active;
 		private string _lastTooltip = string.Empty;
+
+		private readonly Dictionary<string, IntPtr> _appBalloonIconCache = new(StringComparer.OrdinalIgnoreCase);
+		private readonly Dictionary<string, int> _pendingMaskedCounts = new(StringComparer.OrdinalIgnoreCase);
+		private readonly DispatcherQueueTimer _maskedReplaceTimer;
+		private DateTime _lastBalloonShownUtc = DateTime.MinValue;
+		private string _lastBalloonAppKey = string.Empty;
+		private string _lastBalloonDisplayName = string.Empty;
+		private string _lastBalloonExePath = string.Empty;
+
+		public event Action<string, string, string>? MaskedNotificationClicked;
 
 		public TrayIconManager(DispatcherQueue dispatcherQueue)
 		{
@@ -201,6 +219,11 @@ namespace SecureAppLocker.UI
 			_countdownTimer.Interval = TimeSpan.FromSeconds(1);
 			_countdownTimer.IsRepeating = true;
 			_countdownTimer.Tick += (_, _) => OnCountdownTick();
+
+			_maskedReplaceTimer = _dispatcherQueue.CreateTimer();
+			_maskedReplaceTimer.Interval = TimeSpan.FromMilliseconds(160);
+			_maskedReplaceTimer.IsRepeating = false;
+			_maskedReplaceTimer.Tick += (_, _) => FlushPendingMaskedBalloon();
 
 			_syncTimer = _dispatcherQueue.CreateTimer();
 			_syncTimer.Interval = TimeSpan.FromSeconds(15);
@@ -257,6 +280,7 @@ namespace SecureAppLocker.UI
 			long pausedUntilMs = 0;
 			long globalUntilMs = 0;
 			bool usbActive = false;
+			bool hasActiveUnlocks = false;
 			string usbLabel = string.Empty;
 			string? langCode = null;
 
@@ -280,6 +304,8 @@ namespace SecureAppLocker.UI
 					usbLabel = Uri.UnescapeDataString(val);
 				else if (key.Equals("LANG", StringComparison.OrdinalIgnoreCase))
 					langCode = val;
+				else if (key.Equals("HAS_UNLOCKS", StringComparison.OrdinalIgnoreCase))
+					hasActiveUnlocks = val == "1";
 			}
 
 			if (!string.IsNullOrWhiteSpace(langCode))
@@ -299,6 +325,7 @@ namespace SecureAppLocker.UI
 				? DateTimeOffset.FromUnixTimeMilliseconds(globalUntilMs).UtcDateTime
 				: null;
 			_isUsbUnlocked = usbActive;
+			_hasActiveUnlocks = hasActiveUnlocks;
 			_usbLabel = usbLabel;
 
 			RefreshTrayVisuals(force: false);
@@ -505,6 +532,15 @@ namespace SecureAppLocker.UI
 					ShowContextMenu();
 					return IntPtr.Zero;
 				}
+
+				if (mouseMsg == NIN_BALLOONUSERCLICK && !string.IsNullOrEmpty(_lastBalloonAppKey))
+				{
+					string appKey = _lastBalloonAppKey;
+					string displayName = _lastBalloonDisplayName;
+					string exePath = _lastBalloonExePath;
+					_dispatcherQueue.TryEnqueue(() => MaskedNotificationClicked?.Invoke(appKey, displayName, exePath));
+					return IntPtr.Zero;
+				}
 			}
 
 			return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -528,7 +564,7 @@ namespace SecureAppLocker.UI
 				AppendMenuW(hMenu, MF_STRING, new UIntPtr(CMD_OPEN_MANAGER), openManagerText);
 				SetMenuDefaultItem(hMenu, CMD_OPEN_MANAGER, 0);
 
-				bool canLockNow = _isActive && (state == TrayState.Paused || state == TrayState.GlobalUnlocked);
+				bool canLockNow = _isActive && !_isUsbUnlocked && (state == TrayState.Paused || state == TrayState.GlobalUnlocked || _hasActiveUnlocks);
 				if (canLockNow)
 				{
 					AppendMenuW(hMenu, MF_STRING, new UIntPtr(CMD_LOCK_NOW), lockNowText);
@@ -703,6 +739,124 @@ namespace SecureAppLocker.UI
 			return bitmap.GetHicon();
 		}
 
+		public void ResetMaskedNotificationCount(string appKey)
+		{
+			if (string.IsNullOrWhiteSpace(appKey))
+				return;
+
+			_pendingMaskedCounts.Remove(appKey);
+		}
+
+		public void ShowMaskedNotification(string appKey, string displayName, string exePath)
+		{
+			if (_disposed || _hwnd == IntPtr.Zero || !_iconAdded || string.IsNullOrWhiteSpace(appKey))
+				return;
+
+			DateTime now = DateTime.UtcNow;
+			int count = _pendingMaskedCounts.TryGetValue(appKey, out int existing) ? existing + 1 : 1;
+			_pendingMaskedCounts[appKey] = count;
+
+			_lastBalloonAppKey = appKey;
+			_lastBalloonDisplayName = string.IsNullOrWhiteSpace(displayName) ? appKey : displayName;
+			_lastBalloonExePath = exePath ?? string.Empty;
+
+			// First alert fires immediately; consecutive alerts while a toast is active clear the queue first
+			bool previousToastLikelyActive = (now - _lastBalloonShownUtc).TotalSeconds < 6.0;
+			if (!previousToastLikelyActive && !_maskedReplaceTimer.IsRunning)
+			{
+				FlushPendingMaskedBalloon();
+				return;
+			}
+
+			ClearActiveBalloon();
+			_maskedReplaceTimer.Stop();
+			_maskedReplaceTimer.Start();
+		}
+
+		private void ClearActiveBalloon()
+		{
+			if (_disposed || _hwnd == IntPtr.Zero || !_iconAdded)
+				return;
+
+			var clearNid = new NOTIFYICONDATA
+			{
+				cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+				hWnd = _hwnd,
+				uID = 1,
+				uFlags = NIF_INFO,
+				szInfoTitle = string.Empty,
+				szInfo = string.Empty
+			};
+			Shell_NotifyIconW(NIM_MODIFY, ref clearNid);
+		}
+
+		private void FlushPendingMaskedBalloon()
+		{
+			if (_disposed || _hwnd == IntPtr.Zero || !_iconAdded || string.IsNullOrEmpty(_lastBalloonAppKey))
+				return;
+
+			int count = _pendingMaskedCounts.TryGetValue(_lastBalloonAppKey, out int c) && c > 0 ? c : 1;
+			IntPtr balloonIcon = GetOrCreateAppBalloonIcon(_lastBalloonExePath);
+
+			string title = _lastBalloonDisplayName.Length <= 63
+				? _lastBalloonDisplayName
+				: _lastBalloonDisplayName.Substring(0, 60) + "...";
+
+			string body = count <= 1
+				? LocalizationManager.T("Tray.MaskedNotificationBody", "New notification (content locked). Click to unlock.")
+				: LocalizationManager.F("Tray.MaskedNotificationBodyCount", "{0} new notifications (content locked). Click to unlock.", count);
+
+			if (body.Length > 255)
+				body = body.Substring(0, 252) + "...";
+
+			var nid = new NOTIFYICONDATA
+			{
+				cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+				hWnd = _hwnd,
+				uID = 1,
+				uFlags = NIF_INFO,
+				szInfoTitle = title,
+				szInfo = body,
+				dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME,
+				hBalloonIcon = balloonIcon
+			};
+
+			_lastBalloonShownUtc = DateTime.UtcNow;
+			Shell_NotifyIconW(NIM_MODIFY, ref nid);
+		}
+
+		private IntPtr GetOrCreateAppBalloonIcon(string exePath)
+		{
+			if (!string.IsNullOrWhiteSpace(exePath))
+			{
+				if (_appBalloonIconCache.TryGetValue(exePath, out IntPtr cached))
+					return cached != IntPtr.Zero ? cached : GetOrCreateIcon(_currentState);
+
+				IntPtr extractedHandle = IntPtr.Zero;
+				try
+				{
+					if (File.Exists(exePath))
+					{
+						using var extracted = Icon.ExtractAssociatedIcon(exePath);
+						if (extracted != null)
+						{
+							using var bmp = extracted.ToBitmap();
+							extractedHandle = bmp.GetHicon();
+						}
+					}
+				}
+				catch
+				{
+				}
+
+				_appBalloonIconCache[exePath] = extractedHandle;
+				if (extractedHandle != IntPtr.Zero)
+					return extractedHandle;
+			}
+
+			return GetOrCreateIcon(_currentState);
+		}
+
 		public void Dispose()
 		{
 			if (_disposed)
@@ -711,6 +865,7 @@ namespace SecureAppLocker.UI
 			_disposed = true;
 			_countdownTimer.Stop();
 			_syncTimer.Stop();
+			_maskedReplaceTimer.Stop();
 
 			if (_iconAdded && _hwnd != IntPtr.Zero)
 			{
@@ -723,6 +878,13 @@ namespace SecureAppLocker.UI
 				Shell_NotifyIconW(NIM_DELETE, ref nid);
 				_iconAdded = false;
 			}
+
+			foreach (IntPtr hIcon in _appBalloonIconCache.Values)
+			{
+				if (hIcon != IntPtr.Zero)
+					DestroyIcon(hIcon);
+			}
+			_appBalloonIconCache.Clear();
 
 			foreach (IntPtr hIcon in _iconCache.Values)
 			{
