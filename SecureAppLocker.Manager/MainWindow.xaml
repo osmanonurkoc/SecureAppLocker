@@ -373,6 +373,23 @@
 							</StackPanel>
 
 							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<StackPanel Spacing="2">
+									<TextBlock Text="Active App Lock Policies" local:Loc.Key="Protection.LockPoliciesTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+									<TextBlock Text="Choose what happens to already-open Strict-mode apps on manual Lock Now or Windows Lock Screen. Background-Safe windows are always hidden immediately, and routine transitions (Auto-Rearm, Resume Now, Master Switch, saving settings) always keep open Strict apps running." local:Loc.Key="Protection.LockPoliciesDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								</StackPanel>
+
+								<StackPanel Spacing="4">
+									<TextBlock Text="Tray &quot;Lock Now&quot; action" local:Loc.Key="Protection.LockNowPolicyLabel" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+									<ComboBox x:Name="LockNowPolicyComboBox" DisplayMemberPath="Label" SelectionChanged="LockNowPolicyComboBox_SelectionChanged" HorizontalAlignment="Stretch" />
+								</StackPanel>
+
+								<StackPanel Spacing="4">
+									<TextBlock Text="Windows Lock Screen (Win + L)" local:Loc.Key="Protection.SessionLockPolicyLabel" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+									<ComboBox x:Name="SessionLockPolicyComboBox" DisplayMemberPath="Label" SelectionChanged="SessionLockPolicyComboBox_SelectionChanged" HorizontalAlignment="Stretch" />
+								</StackPanel>
+							</StackPanel>
+
+							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<Grid>
 									<Grid.ColumnDefinitions>
 										<ColumnDefinition Width="*" />
@@ -459,6 +476,14 @@
 									<Button Content="Refresh" local:Loc.Key="Common.Refresh" Click="RefreshUsbStatus_Click" />
 									<Button Content="Register USB Drive..." local:Loc.Key="UsbKeys.RegisterButton" Style="{ThemeResource AccentButtonStyle}" Click="RegisterUsbKey_Click" />
 								</StackPanel>
+							</StackPanel>
+
+							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<StackPanel Spacing="2">
+									<TextBlock Text="On USB Key Removal" local:Loc.Key="UsbKeys.RemovalPolicyTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+									<TextBlock Text="Choose what happens to already-open Strict-mode apps when an authorized USB drive is removed. Background-Safe windows are always hidden immediately." local:Loc.Key="UsbKeys.RemovalPolicyDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								</StackPanel>
+								<ComboBox x:Name="UsbRemovalPolicyComboBox" DisplayMemberPath="Label" SelectionChanged="UsbRemovalPolicyComboBox_SelectionChanged" HorizontalAlignment="Stretch" />
 							</StackPanel>
 						</StackPanel>
 

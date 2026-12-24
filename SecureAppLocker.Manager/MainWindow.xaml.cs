@@ -33,7 +33,10 @@ namespace SecureAppLocker.Manager
         private bool _isCheckingUpdates;
         private UpdateCheckResult? _lastUpdateResult;
         private bool _isPopulatingLanguages;
+        private bool _isPopulatingLockPolicies;
         private string _currentPageTag = "Apps";
+
+        private sealed record PolicyOptionItem(string Value, string Label);
         public ObservableCollection<AppLockRule> AppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AppLockListItem> FilteredAppsList { get; } = new ObservableCollection<AppLockListItem>();
         public ObservableCollection<AppLockRule> SystemAppsList { get; set; } = new ObservableCollection<AppLockRule>();
@@ -341,6 +344,9 @@ namespace SecureAppLocker.Manager
                     tempConfig.LockoutDurationMinutes = _config.LockoutDurationMinutes;
                     tempConfig.ShowMaskedNotificationAlerts = _config.ShowMaskedNotificationAlerts;
                     tempConfig.LockModeGuideDismissed = _config.LockModeGuideDismissed;
+                    tempConfig.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
+                    tempConfig.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
+                    tempConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
                     tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -460,6 +466,11 @@ namespace SecureAppLocker.Manager
             {
                 LockoutDurationBox.Value = Math.Clamp(_config.LockoutDurationMinutes, 1, 60);
             }
+
+            _config.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
+            _config.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
+            _config.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
+            PopulateLockPolicyComboBoxes();
 
             if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
             {
@@ -1055,6 +1066,7 @@ namespace SecureAppLocker.Manager
                 RefreshUpdateStatusText();
                 UpdatePauseUiState();
                 UpdateLanguageMetaText();
+                PopulateLockPolicyComboBoxes();
                 RefreshUsbStatusAsync();
             });
         }
@@ -2144,6 +2156,80 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        private List<PolicyOptionItem> BuildPolicyOptions()
+        {
+            return new List<PolicyOptionItem>
+            {
+                new(StrictLockPolicy.KeepOpen, LocalizationManager.T("Protection.PolicyKeepOpen", "Keep open apps (block new launches only)")),
+                new(StrictLockPolicy.CloseHardeningOnly, LocalizationManager.T("Protection.PolicyCloseHardeningOnly", "Close System Hardening tools only (Recommended)")),
+                new(StrictLockPolicy.CloseAllStrict, LocalizationManager.T("Protection.PolicyCloseAllStrict", "Close all Strict-mode apps"))
+            };
+        }
+
+        private void PopulateLockPolicyComboBoxes()
+        {
+            _isPopulatingLockPolicies = true;
+            try
+            {
+                void BindCombo(ComboBox? combo, string currentPolicy)
+                {
+                    if (combo == null) return;
+                    var options = BuildPolicyOptions();
+                    combo.ItemsSource = options;
+                    string normalized = StrictLockPolicy.Normalize(currentPolicy);
+                    combo.SelectedItem = options.FirstOrDefault(o => o.Value.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                        ?? options[1];
+                }
+
+                BindCombo(LockNowPolicyComboBox, _config.LockNowPolicy);
+                BindCombo(SessionLockPolicyComboBox, _config.SessionLockPolicy);
+                BindCombo(UsbRemovalPolicyComboBox, _config.UsbRemovalPolicy);
+            }
+            finally
+            {
+                _isPopulatingLockPolicies = false;
+            }
+        }
+
+        private async void LockNowPolicyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isPopulatingLockPolicies || _config == null || LockNowPolicyComboBox?.SelectedItem is not PolicyOptionItem selected)
+                return;
+
+            string normalized = StrictLockPolicy.Normalize(selected.Value);
+            if (!string.Equals(_config.LockNowPolicy, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                _config.LockNowPolicy = normalized;
+                await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.LockNowPolicySaved", "Lock Now policy updated."));
+            }
+        }
+
+        private async void SessionLockPolicyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isPopulatingLockPolicies || _config == null || SessionLockPolicyComboBox?.SelectedItem is not PolicyOptionItem selected)
+                return;
+
+            string normalized = StrictLockPolicy.Normalize(selected.Value);
+            if (!string.Equals(_config.SessionLockPolicy, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                _config.SessionLockPolicy = normalized;
+                await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.SessionLockPolicySaved", "Lock Screen policy updated."));
+            }
+        }
+
+        private async void UsbRemovalPolicyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isPopulatingLockPolicies || _config == null || UsbRemovalPolicyComboBox?.SelectedItem is not PolicyOptionItem selected)
+                return;
+
+            string normalized = StrictLockPolicy.Normalize(selected.Value);
+            if (!string.Equals(_config.UsbRemovalPolicy, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                _config.UsbRemovalPolicy = normalized;
+                await SaveConfigAndNotifyAsync(LocalizationManager.T("UsbKeys.RemovalPolicySaved", "USB removal policy updated."));
+            }
+        }
+
         private async void LockoutSwitch_Toggled(object sender, RoutedEventArgs e)
         {
             if (_config == null || LockoutSwitch == null) return;
@@ -2504,7 +2590,10 @@ namespace SecureAppLocker.Manager
                     EnableFailedAttemptLockout = activeConfig.EnableFailedAttemptLockout,
                     MaxFailedAttempts = Math.Clamp(activeConfig.MaxFailedAttempts, 3, 20),
                     LockoutDurationMinutes = Math.Clamp(activeConfig.LockoutDurationMinutes, 1, 60),
-                    ShowMaskedNotificationAlerts = activeConfig.ShowMaskedNotificationAlerts
+                    ShowMaskedNotificationAlerts = activeConfig.ShowMaskedNotificationAlerts,
+                    LockNowPolicy = StrictLockPolicy.Normalize(activeConfig.LockNowPolicy),
+                    SessionLockPolicy = StrictLockPolicy.Normalize(activeConfig.SessionLockPolicy),
+                    UsbRemovalPolicy = StrictLockPolicy.Normalize(activeConfig.UsbRemovalPolicy)
                 };
 
                 string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
@@ -2684,6 +2773,9 @@ namespace SecureAppLocker.Manager
                     freshConfig.MaxFailedAttempts = Math.Clamp(backup.MaxFailedAttempts, 3, 20);
                     freshConfig.LockoutDurationMinutes = Math.Clamp(backup.LockoutDurationMinutes, 1, 60);
                     freshConfig.ShowMaskedNotificationAlerts = backup.ShowMaskedNotificationAlerts;
+                    freshConfig.LockNowPolicy = StrictLockPolicy.Normalize(backup.LockNowPolicy);
+                    freshConfig.SessionLockPolicy = StrictLockPolicy.Normalize(backup.SessionLockPolicy);
+                    freshConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(backup.UsbRemovalPolicy);
                 }
                 else
                 {
@@ -2782,6 +2874,9 @@ namespace SecureAppLocker.Manager
             tempConfig.LockoutDurationMinutes = _config.LockoutDurationMinutes;
             tempConfig.ShowMaskedNotificationAlerts = _config.ShowMaskedNotificationAlerts;
             tempConfig.LockModeGuideDismissed = _config.LockModeGuideDismissed;
+            tempConfig.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
+            tempConfig.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
+            tempConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
             tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -2957,6 +3052,9 @@ namespace SecureAppLocker.Manager
                 freshConfig.LockoutDurationMinutes = Math.Clamp(_config.LockoutDurationMinutes, 1, 60);
                 freshConfig.ShowMaskedNotificationAlerts = _config.ShowMaskedNotificationAlerts;
                 freshConfig.LockModeGuideDismissed = _config.LockModeGuideDismissed;
+                freshConfig.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
+                freshConfig.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
+                freshConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -3417,5 +3515,8 @@ namespace SecureAppLocker.Manager
         public int MaxFailedAttempts { get; set; } = 5;
         public int LockoutDurationMinutes { get; set; } = 5;
         public bool ShowMaskedNotificationAlerts { get; set; } = true;
+        public string LockNowPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
+        public string SessionLockPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
+        public string UsbRemovalPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
     }
 }

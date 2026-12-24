@@ -3,6 +3,22 @@ using System.Collections.Generic;
 
 namespace SecureAppLocker.Core
 {
+    public static class StrictLockPolicy
+    {
+        public const string KeepOpen = "KeepOpen";
+        public const string CloseHardeningOnly = "CloseHardeningOnly";
+        public const string CloseAllStrict = "CloseAllStrict";
+
+        public static string Normalize(string? value)
+        {
+            if (string.Equals(value, KeepOpen, StringComparison.OrdinalIgnoreCase))
+                return KeepOpen;
+            if (string.Equals(value, CloseAllStrict, StringComparison.OrdinalIgnoreCase))
+                return CloseAllStrict;
+            return CloseHardeningOnly;
+        }
+    }
+
     public class AppLockRule
     {
         public string Name { get; set; } = string.Empty;
@@ -60,5 +76,8 @@ namespace SecureAppLocker.Core
         public int LockoutDurationMinutes { get; set; } = 5;
         public bool ShowMaskedNotificationAlerts { get; set; } = true;
         public bool LockModeGuideDismissed { get; set; } = false;
+        public string LockNowPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
+        public string SessionLockPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
+        public string UsbRemovalPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
     }
 }

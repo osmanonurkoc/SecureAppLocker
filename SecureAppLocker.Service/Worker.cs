@@ -145,6 +145,7 @@ namespace SecureAppLocker.Service
 		private readonly ConcurrentDictionary<string, DateTime> _activePrompts;
 		private readonly ConcurrentDictionary<int, byte> _knownPids;
 		private readonly ConcurrentDictionary<int, string> _approvedPids;
+		private readonly ConcurrentDictionary<int, string> _grandfatheredPids;
 		private readonly ConcurrentDictionary<int, bool> _safePids;
 		private readonly ConcurrentDictionary<int, string> _windowModePids;
 		
@@ -154,6 +155,44 @@ namespace SecureAppLocker.Service
 		private readonly object _usbLock = new object();
 		private readonly object _lockoutLock = new object();
 		private readonly object _iconPathsLock = new object();
+		private readonly object _processTransitionLock = new object();
+
+		private static readonly HashSet<string> SystemHardeningToolKeys = new(StringComparer.OrdinalIgnoreCase)
+		{
+			"cmd",
+			"powershell",
+			"pwsh",
+			"windowsterminal",
+			"wt",
+			"wscript",
+			"cscript",
+			"mmc",
+			"net",
+			"wmic",
+			"msconfig",
+			"regedit",
+			"taskmgr"
+		};
+
+		private static readonly HashSet<string> OsBackgroundScriptKeys = new(StringComparer.OrdinalIgnoreCase)
+		{
+			"cmd",
+			"powershell",
+			"pwsh",
+			"wscript",
+			"cscript",
+			"net",
+			"wmic"
+		};
+
+		private static bool IsOsServiceHostName(string processName)
+		{
+			return processName.Equals("svchost", StringComparison.OrdinalIgnoreCase) ||
+				processName.Equals("services", StringComparison.OrdinalIgnoreCase) ||
+				processName.Equals("taskhostw", StringComparison.OrdinalIgnoreCase) ||
+				processName.Equals("sihost", StringComparison.OrdinalIgnoreCase) ||
+				processName.Equals("net", StringComparison.OrdinalIgnoreCase);
+		}
 		private readonly SemaphoreSlim _triggerPipeLock = new SemaphoreSlim(1, 1);
 		private string? _pendingTrayStatusMessage;
 		private int _pendingWindowGuardSync;
@@ -185,6 +224,7 @@ namespace SecureAppLocker.Service
 			_activePrompts = new ConcurrentDictionary<string, DateTime>();
 			_knownPids = new ConcurrentDictionary<int, byte>();
 			_approvedPids = new ConcurrentDictionary<int, string>();
+			_grandfatheredPids = new ConcurrentDictionary<int, string>();
 			_safePids = new ConcurrentDictionary<int, bool>();
 			_windowModePids = new ConcurrentDictionary<int, string>();
 			_pendingTrustedRuns = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -202,10 +242,13 @@ namespace SecureAppLocker.Service
 				}
 
 				var newConfig = ConfigManager.LoadConfig();
+				newConfig.LockNowPolicy = StrictLockPolicy.Normalize(newConfig.LockNowPolicy);
+				newConfig.SessionLockPolicy = StrictLockPolicy.Normalize(newConfig.SessionLockPolicy);
+				newConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(newConfig.UsbRemovalPolicy);
 				Interlocked.Exchange(ref _appConfig, newConfig);
 				Interlocked.Exchange(ref _usbRecheckRequested, 1);
 				Interlocked.Increment(ref _configRevision);
-				_windowModePids.Clear();
+				ApplyStrictPolicyTransition(newConfig, StrictLockPolicy.KeepOpen, "CONFIG_LOAD", "Configuration loaded.");
 				NotifyTrayStatusChanged();
 				NotifyWindowGuardSync();
 				_logger.LogInformation($"Config loaded. Mode: {_appConfig.UnlockMode}, Protected Apps: {_appConfig.ProtectedApps.Count}");
@@ -343,11 +386,16 @@ namespace SecureAppLocker.Service
 
 				if (isLocked && !wasLocked)
 				{
-					_logger.LogInformation("Windows Session Locked (WTS Polling). Invalidating all credential caches...");
-					_authCache.Clear();
-					_approvedPids.Clear();
+					var currentConfig = _appConfig;
+					string policy = StrictLockPolicy.Normalize(currentConfig.SessionLockPolicy);
+					int closedCount = ApplyStrictPolicyTransition(currentConfig, policy, "SESSION_LOCK", $"Windows session locked (policy: {policy}).");
 					NotifyTrayStatusChanged();
 					NotifyWindowGuardLockNow();
+					_logger.LogInformation($"Windows Session Locked (WTS Polling). Policy: {policy}, closed: {closedCount}.");
+					if (currentConfig.EnableLogging)
+					{
+						LogManager.WriteLog("SESSION_LOCK", "ALL", $"Session locked (policy: {policy}, closed: {closedCount}).");
+					}
 				}
 				
 				wasLocked = isLocked;
@@ -449,14 +497,14 @@ namespace SecureAppLocker.Service
 				_activeUsbLabel = string.Empty;
 			}
 
-			_authCache.Clear();
-			_approvedPids.Clear();
+			string policy = StrictLockPolicy.Normalize(config.UsbRemovalPolicy);
+			int closedCount = ApplyStrictPolicyTransition(config, policy, "USB_LOCK", $"{reason} (policy: {policy})");
 			NotifyTrayStatusChanged();
 			NotifyWindowGuardLockNow();
-			_logger.LogInformation($"{reason} All unlock caches cleared.");
+			_logger.LogInformation($"{reason} Unlock caches cleared (policy: {policy}, closed: {closedCount}).");
 			if (config.EnableLogging)
 			{
-				LogManager.WriteLog("USB_LOCK", string.IsNullOrEmpty(prevLabel) ? "ALL" : prevLabel, reason);
+				LogManager.WriteLog("USB_LOCK", string.IsNullOrEmpty(prevLabel) ? "ALL" : prevLabel, $"{reason} (policy: {policy}, closed: {closedCount})");
 			}
 		}
 
@@ -467,13 +515,397 @@ namespace SecureAppLocker.Service
 			return base.StopAsync(cancellationToken);
 		}
 
+		private bool TryMatchProcessToRule(
+			Process p,
+			List<AppLockRule> activeApps,
+			ref string? procPath,
+			out AppLockRule? matchedRule,
+			out string matchedAppKey,
+			out string matchedProcName)
+		{
+			matchedRule = null;
+			matchedAppKey = string.Empty;
+			matchedProcName = string.Empty;
+
+			string procName;
+			try
+			{
+				procName = p.ProcessName;
+			}
+			catch
+			{
+				return false;
+			}
+
+			matchedProcName = procName;
+
+			if (procName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+				return false;
+
+			var directMatch = activeApps.FirstOrDefault(a =>
+				procName.Equals(Path.GetFileNameWithoutExtension(a.Name), StringComparison.OrdinalIgnoreCase));
+
+			if (directMatch != null)
+			{
+				matchedRule = directMatch;
+				matchedAppKey = Path.GetFileNameWithoutExtension(directMatch.Name).ToLowerInvariant();
+				return true;
+			}
+
+			procPath ??= TryGetProcessImagePath(p);
+			if (!string.IsNullOrEmpty(procPath))
+			{
+				var meta = GetCachedProcessMetadata(procPath);
+				var metaMatch = activeApps.FirstOrDefault(a =>
+					(!string.IsNullOrWhiteSpace(a.OriginalFileName) && meta.OriginalFileName.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
+					(!string.IsNullOrWhiteSpace(a.ProductName) && meta.ProductName.Equals(a.ProductName, StringComparison.OrdinalIgnoreCase)) ||
+					(!string.IsNullOrWhiteSpace(a.Name) && meta.FileName.Equals(a.Name, StringComparison.OrdinalIgnoreCase)));
+
+				if (metaMatch != null)
+				{
+					matchedRule = metaMatch;
+					matchedAppKey = Path.GetFileNameWithoutExtension(metaMatch.Name).ToLowerInvariant();
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		private static bool IsTerminalEcosystemKey(string appKey)
+		{
+			return appKey.Equals("cmd", StringComparison.OrdinalIgnoreCase) ||
+				appKey.Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
+				appKey.Equals("pwsh", StringComparison.OrdinalIgnoreCase) ||
+				appKey.Equals("windowsterminal", StringComparison.OrdinalIgnoreCase) ||
+				appKey.Equals("wt", StringComparison.OrdinalIgnoreCase) ||
+				appKey.Equals("openconsole", StringComparison.OrdinalIgnoreCase);
+		}
+
+		private bool IsTrustedRunDescendant(int startPid, IReadOnlySet<int> trustedRunPids)
+		{
+			if (trustedRunPids.Count == 0)
+				return false;
+
+			var visited = new HashSet<int> { startPid };
+			int currentPid = GetParentProcessId(startPid);
+
+			for (int depth = 0; depth < 8 && currentPid > 4; depth++)
+			{
+				if (!visited.Add(currentPid))
+					break;
+
+				if (trustedRunPids.Contains(currentPid))
+					return true;
+
+				currentPid = GetParentProcessId(currentPid);
+			}
+
+			return false;
+		}
+
+		private bool IsGrandfatheredDescendant(int directParentId, string childAppKey)
+		{
+			if (directParentId <= 4 || _grandfatheredPids.IsEmpty)
+				return false;
+
+			var visited = new HashSet<int>();
+			int currentPid = directParentId;
+
+			for (int depth = 0; depth < 6 && currentPid > 4; depth++)
+			{
+				if (!visited.Add(currentPid))
+					break;
+
+				if (_grandfatheredPids.TryGetValue(currentPid, out string? gpKey))
+				{
+					if (gpKey.Equals(childAppKey, StringComparison.OrdinalIgnoreCase))
+						return true;
+
+					if (IsTerminalEcosystemKey(gpKey) && IsTerminalEcosystemKey(childAppKey))
+						return true;
+
+					return false;
+				}
+
+				if (!IsTerminalEcosystemKey(childAppKey))
+					return false;
+
+				try
+				{
+					using var midProc = Process.GetProcessById(currentPid);
+					string midName = midProc.ProcessName;
+					if (!midName.Equals("OpenConsole", StringComparison.OrdinalIgnoreCase) &&
+						!midName.Equals("conhost", StringComparison.OrdinalIgnoreCase))
+					{
+						break;
+					}
+				}
+				catch
+				{
+					break;
+				}
+
+				currentPid = GetParentProcessId(currentPid);
+			}
+
+			return false;
+		}
+
+		private bool IsSystemOrTrustedBackgroundProcess(
+			Process p,
+			string appKey,
+			LockerConfig config,
+			IReadOnlySet<int> trustedRunPids,
+			out string exemptReason)
+		{
+			exemptReason = string.Empty;
+
+			try
+			{
+				if (p.SessionId == 0)
+				{
+					exemptReason = "Session0";
+					return true;
+				}
+			}
+			catch
+			{
+				exemptReason = "SessionQueryFailed";
+				return true;
+			}
+
+			if (trustedRunPids.Contains(p.Id))
+			{
+				exemptReason = "TrustedRun";
+				return true;
+			}
+
+			string directParentName = string.Empty;
+			var visited = new HashSet<int> { p.Id };
+			int currentParentId = GetParentProcessId(p.Id);
+
+			for (int depth = 0; depth < 8 && currentParentId > 4; depth++)
+			{
+				if (!visited.Add(currentParentId))
+					break;
+
+				if (trustedRunPids.Contains(currentParentId))
+				{
+					exemptReason = "TrustedRunAncestor";
+					return true;
+				}
+
+				try
+				{
+					using var parentProcess = Process.GetProcessById(currentParentId);
+					string parentName = parentProcess.ProcessName;
+					if (depth == 0)
+					{
+						directParentName = parentName;
+					}
+
+					string pNameLower = parentName.ToLowerInvariant();
+
+					// Only exempt headless CLI/script tools directly spawned by an OS service host;
+					// never propagate svchost (e.g., DcomLaunch for MSIX WindowsTerminal) to GUI apps or child shells.
+					if (depth == 0 && OsBackgroundScriptKeys.Contains(appKey) && IsOsServiceHostName(parentName))
+					{
+						exemptReason = $"OsServiceHost({parentName})";
+						return true;
+					}
+
+					if (config.TrustedParents.Any(tp => IsMatchWithWildcard(tp, pNameLower) || IsMatchWithWildcard(tp, parentName)))
+					{
+						exemptReason = $"TrustedParent({parentName})";
+						return true;
+					}
+				}
+				catch
+				{
+					break;
+				}
+
+				currentParentId = GetParentProcessId(currentParentId);
+			}
+
+			if ((appKey == "cmd" || appKey == "powershell" || appKey == "pwsh" || appKey == "windowsterminal" || appKey == "wt") &&
+				config.TrustedCommands.Count > 0)
+			{
+				try
+				{
+					using var searcher = new System.Management.ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {p.Id}");
+					using var objects = searcher.Get();
+					var mo = objects.Cast<System.Management.ManagementBaseObject>().FirstOrDefault();
+					string cmdLine = mo?["CommandLine"]?.ToString() ?? string.Empty;
+
+					if (!string.IsNullOrWhiteSpace(cmdLine) &&
+						config.TrustedCommands.Any(tc =>
+							(string.IsNullOrWhiteSpace(tc.ParentProcess) || IsMatchWithWildcard(tc.ParentProcess, directParentName)) &&
+							!string.IsNullOrWhiteSpace(tc.CommandSnippet) &&
+							cmdLine.Contains(tc.CommandSnippet, StringComparison.OrdinalIgnoreCase)))
+					{
+						exemptReason = "TrustedCommand";
+						return true;
+					}
+				}
+				catch
+				{
+				}
+			}
+
+			return false;
+		}
+
+		private int ApplyStrictPolicyTransition(LockerConfig config, string rawPolicy, string eventTag, string reason)
+		{
+			string policy = StrictLockPolicy.Normalize(rawPolicy);
+			int closedCount = 0;
+
+			lock (_processTransitionLock)
+			{
+				// Preserve live Trusted Run roots and children across state transitions.
+				var preservedTrustedRuns = new Dictionary<int, string>();
+				foreach (var kvp in _approvedPids)
+				{
+					if (kvp.Value == "TRUSTED_RUN_ROOT" || kvp.Value == "TRUSTED_CHILD")
+					{
+						try
+						{
+							using var tp = Process.GetProcessById(kvp.Key);
+							if (!tp.HasExited)
+							{
+								preservedTrustedRuns[kvp.Key] = kvp.Value;
+							}
+						}
+						catch
+						{
+						}
+					}
+				}
+
+				_authCache.Clear();
+				_approvedPids.Clear();
+				_grandfatheredPids.Clear();
+				_knownPids.Clear();
+				_safePids.Clear();
+				_windowModePids.Clear();
+				_activePrompts.Clear();
+				_pendingApps.Clear();
+
+				foreach (var kvp in preservedTrustedRuns)
+				{
+					_approvedPids.TryAdd(kvp.Key, kvp.Value);
+					_safePids.TryAdd(kvp.Key, true);
+				}
+
+				bool isTimedPaused = config.PausedUntilUtc.HasValue && DateTime.UtcNow < config.PausedUntilUtc.Value;
+				if (!config.IsActive || isTimedPaused || config.ProtectedApps.Count == 0)
+					return 0;
+
+				var activeApps = config.ProtectedApps.Where(a => a.IsEnabled).ToList();
+				if (activeApps.Count == 0)
+					return 0;
+
+				var trustedRunPidSet = new HashSet<int>(preservedTrustedRuns.Keys);
+				var allProcs = Process.GetProcesses();
+				try
+				{
+					foreach (var p in allProcs)
+					{
+						try
+						{
+							if (p.Id <= 4)
+							{
+								_safePids.TryAdd(p.Id, true);
+								continue;
+							}
+
+							if (trustedRunPidSet.Contains(p.Id))
+								continue;
+
+							if (IsTrustedRunDescendant(p.Id, trustedRunPidSet))
+							{
+								_approvedPids.TryAdd(p.Id, "TRUSTED_CHILD");
+								_safePids.TryAdd(p.Id, true);
+								trustedRunPidSet.Add(p.Id);
+								continue;
+							}
+
+							string? procPath = null;
+							if (!TryMatchProcessToRule(p, activeApps, ref procPath, out var matchedRule, out string matchedAppKey, out string matchedProcName) ||
+								matchedRule == null)
+							{
+								continue;
+							}
+
+							bool isWindowMode = string.Equals(matchedRule.LockMode, "Window", StringComparison.OrdinalIgnoreCase);
+							string livePath = procPath ?? TryGetProcessImagePath(p);
+							if (!string.IsNullOrEmpty(livePath))
+							{
+								RecordIconPath(livePath);
+							}
+
+							if (isWindowMode && _uiGuardHealthy)
+							{
+								_windowModePids.TryAdd(p.Id, matchedAppKey);
+								continue;
+							}
+
+							bool isHardeningTool = SystemHardeningToolKeys.Contains(matchedAppKey);
+							bool shouldClose =
+								policy == StrictLockPolicy.CloseAllStrict ||
+								(policy == StrictLockPolicy.CloseHardeningOnly && isHardeningTool);
+
+							if (shouldClose)
+							{
+								if (IsSystemOrTrustedBackgroundProcess(p, matchedAppKey, config, trustedRunPidSet, out string exemptReason))
+								{
+									_knownPids.TryAdd(p.Id, 1);
+									_grandfatheredPids.TryAdd(p.Id, matchedAppKey);
+									_logger.LogInformation($"[{eventTag}] Preserved {matchedProcName} (PID: {p.Id}) during '{policy}' transition ({exemptReason}).");
+									continue;
+								}
+
+								if (!p.HasExited)
+								{
+									_knownPids.TryAdd(p.Id, 1);
+									p.Kill();
+									closedCount++;
+									_logger.LogInformation($"[{eventTag}] Silently closed {matchedProcName} (PID: {p.Id}) per policy '{policy}'.");
+									if (config.EnableLogging)
+									{
+										LogManager.WriteLog(eventTag, matchedProcName, $"Silently closed ({policy}); {reason}");
+									}
+								}
+							}
+							else
+							{
+								_knownPids.TryAdd(p.Id, 1);
+								_grandfatheredPids.TryAdd(p.Id, matchedAppKey);
+							}
+						}
+						catch (Exception ex)
+						{
+							_logger.LogDebug($"[{eventTag}] Policy transition skipped PID {p.Id}: {ex.Message}");
+						}
+					}
+				}
+				finally
+				{
+					foreach (var p in allProcs) { p.Dispose(); }
+				}
+			}
+
+			return closedCount;
+		}
+
 		private async Task StartProcessWatcherAsync(CancellationToken token)
 		{
 			_logger.LogInformation("Hybrid Process Watcher started.");
 
 			while (!token.IsCancellationRequested)
 			{
-				HashSet<int> currentTickPids = new HashSet<int>();
 				var currentConfig = _appConfig;
 
 				if (currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow >= currentConfig.PausedUntilUtc.Value)
@@ -490,13 +922,11 @@ namespace SecureAppLocker.Service
 
 					if (currentConfig.IsActive)
 					{
-						_authCache.Clear();
-						_approvedPids.Clear();
-						_safePids.Clear();
+						ApplyStrictPolicyTransition(currentConfig, StrictLockPolicy.KeepOpen, "AUTO_REARM", "Timed pause expired; protection resumed.");
 						NotifyTrayStatusChanged();
 						NotifyWindowGuardLockNow();
 						NotifyManagerPauseCleared();
-						_logger.LogInformation("Timed pause expired. Protection automatically resumed.");
+						_logger.LogInformation("Timed pause expired. Protection automatically resumed (existing open Strict apps preserved).");
 						if (currentConfig.EnableLogging)
 						{
 							LogManager.WriteLog("AUTO_REARM", "ALL", "Timed pause expired; protection resumed.");
@@ -504,146 +934,137 @@ namespace SecureAppLocker.Service
 					}
 				}
 
-				bool isTimedPaused = currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value;
-
-				if (currentConfig.IsActive && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
+				lock (_processTransitionLock)
 				{
-					var activeApps = currentConfig.ProtectedApps.Where(a => a.IsEnabled).ToList();
-					bool hasPendingTrustedRuns = !_pendingTrustedRuns.IsEmpty;
-					bool hasTrustedImmunityParents = _approvedPids.Values.Any(v => v == "TRUSTED_RUN_ROOT" || v == "TRUSTED_CHILD");
-					var allProcs = Process.GetProcesses();
+					HashSet<int> currentTickPids = new HashSet<int>();
+					currentConfig = _appConfig;
+					bool isTimedPaused = currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value;
 
-					foreach (var p in allProcs)
+					if (currentConfig.IsActive && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
 					{
-						currentTickPids.Add(p.Id);
+						var activeApps = currentConfig.ProtectedApps.Where(a => a.IsEnabled).ToList();
+						bool hasPendingTrustedRuns = !_pendingTrustedRuns.IsEmpty;
+						bool hasTrustedImmunityParents = _approvedPids.Values.Any(v => v == "TRUSTED_RUN_ROOT" || v == "TRUSTED_CHILD");
+						var allProcs = Process.GetProcesses();
 
-						if (p.Id <= 4)
+						try
 						{
-							_safePids.TryAdd(p.Id, true);
-							continue;
-						}
-
-						if (_safePids.ContainsKey(p.Id) || _knownPids.ContainsKey(p.Id) || _windowModePids.ContainsKey(p.Id))
-							continue;
-
-						string? procPath = null;
-						if (hasPendingTrustedRuns)
-						{
-							procPath = TryGetProcessImagePath(p);
-							if (!string.IsNullOrEmpty(procPath) && _pendingTrustedRuns.TryGetValue(procPath, out DateTime exp))
+							foreach (var p in allProcs)
 							{
-								if (DateTime.Now < exp)
-								{
-									_approvedPids.TryAdd(p.Id, "TRUSTED_RUN_ROOT");
-									_safePids.TryAdd(p.Id, true);
-									_pendingTrustedRuns.TryRemove(procPath, out _);
-									hasTrustedImmunityParents = true;
+								currentTickPids.Add(p.Id);
 
-									_logger.LogInformation($"Trusted Run started and granted full parent immunity: {procPath} (PID: {p.Id})");
+								if (p.Id <= 4)
+								{
+									_safePids.TryAdd(p.Id, true);
 									continue;
+								}
+
+								if (_safePids.ContainsKey(p.Id) || _knownPids.ContainsKey(p.Id) || _windowModePids.ContainsKey(p.Id))
+									continue;
+
+								string? procPath = null;
+								if (hasPendingTrustedRuns)
+								{
+									procPath = TryGetProcessImagePath(p);
+									if (!string.IsNullOrEmpty(procPath) && _pendingTrustedRuns.TryGetValue(procPath, out DateTime exp))
+									{
+										if (DateTime.Now < exp)
+										{
+											_approvedPids.TryAdd(p.Id, "TRUSTED_RUN_ROOT");
+											_safePids.TryAdd(p.Id, true);
+											_pendingTrustedRuns.TryRemove(procPath, out _);
+											hasTrustedImmunityParents = true;
+
+											_logger.LogInformation($"Trusted Run started and granted full parent immunity: {procPath} (PID: {p.Id})");
+											continue;
+										}
+										else
+										{
+											_pendingTrustedRuns.TryRemove(procPath, out _);
+										}
+									}
+								}
+
+								if (hasTrustedImmunityParents)
+								{
+									int parentId = GetParentProcessId(p);
+									if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string? parentAppKey) &&
+										(parentAppKey == "TRUSTED_RUN_ROOT" || parentAppKey == "TRUSTED_CHILD"))
+									{
+										_approvedPids.TryAdd(p.Id, "TRUSTED_CHILD");
+										_safePids.TryAdd(p.Id, true);
+										continue;
+									}
+								}
+
+								if (TryMatchProcessToRule(p, activeApps, ref procPath, out var matchedRule, out string matchedAppKey, out string matchedProcName) &&
+									matchedRule != null)
+								{
+									bool isWindowMode = string.Equals(matchedRule.LockMode, "Window", StringComparison.OrdinalIgnoreCase);
+
+									if (isWindowMode && _uiGuardHealthy)
+									{
+										string livePath = procPath ?? TryGetProcessImagePath(p);
+										if (!string.IsNullOrEmpty(livePath))
+										{
+											RecordIconPath(livePath);
+										}
+										_windowModePids.TryAdd(p.Id, matchedAppKey);
+									}
+									else
+									{
+										_knownPids.TryAdd(p.Id, 1);
+										HandleDetectedProcess(p, matchedAppKey, matchedProcName);
+									}
 								}
 								else
 								{
-									_pendingTrustedRuns.TryRemove(procPath, out _);
+									_safePids.TryAdd(p.Id, true);
 								}
 							}
 						}
-
-						if (hasTrustedImmunityParents)
+						finally
 						{
-							int parentId = GetParentProcessId(p);
-							if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string? parentAppKey) &&
-								(parentAppKey == "TRUSTED_RUN_ROOT" || parentAppKey == "TRUSTED_CHILD"))
-							{
-								_approvedPids.TryAdd(p.Id, "TRUSTED_CHILD");
-								_safePids.TryAdd(p.Id, true);
-								continue;
-							}
-						}
-
-						AppLockRule? matchedRule = null;
-						string matchedAppKey = string.Empty;
-						string matchedProcName = p.ProcessName;
-
-						var directMatch = activeApps.FirstOrDefault(a =>
-							matchedProcName.Equals(Path.GetFileNameWithoutExtension(a.Name), StringComparison.OrdinalIgnoreCase));
-
-						if (directMatch != null)
-						{
-							matchedRule = directMatch;
-							matchedAppKey = Path.GetFileNameWithoutExtension(directMatch.Name).ToLowerInvariant();
-						}
-						else
-						{
-							procPath ??= TryGetProcessImagePath(p);
-							if (!string.IsNullOrEmpty(procPath))
-							{
-								var meta = GetCachedProcessMetadata(procPath);
-								var metaMatch = activeApps.FirstOrDefault(a =>
-									(!string.IsNullOrWhiteSpace(a.OriginalFileName) && meta.OriginalFileName.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase)) ||
-									(!string.IsNullOrWhiteSpace(a.ProductName) && meta.ProductName.Equals(a.ProductName, StringComparison.OrdinalIgnoreCase)) ||
-									(!string.IsNullOrWhiteSpace(a.Name) && meta.FileName.Equals(a.Name, StringComparison.OrdinalIgnoreCase)));
-
-								if (metaMatch != null)
-								{
-									matchedRule = metaMatch;
-									matchedAppKey = Path.GetFileNameWithoutExtension(metaMatch.Name).ToLowerInvariant();
-								}
-							}
-						}
-
-						if (matchedRule != null)
-						{
-							bool isWindowMode = string.Equals(matchedRule.LockMode, "Window", StringComparison.OrdinalIgnoreCase);
-
-							if (isWindowMode && _uiGuardHealthy)
-							{
-								string livePath = procPath ?? TryGetProcessImagePath(p);
-								if (!string.IsNullOrEmpty(livePath))
-								{
-									RecordIconPath(livePath);
-								}
-								_windowModePids.TryAdd(p.Id, matchedAppKey);
-							}
-							else
-							{
-								_knownPids.TryAdd(p.Id, 1);
-								HandleDetectedProcess(p, matchedAppKey, matchedProcName);
-							}
-						}
-						else
-						{
-							_safePids.TryAdd(p.Id, true);
+							foreach (var p in allProcs) { p.Dispose(); }
 						}
 					}
 
-					foreach (var p in allProcs) { p.Dispose(); }
-				}
-
-				foreach (var pid in _knownPids.Keys.ToList())
-				{
-					if (!currentTickPids.Contains(pid))
+					if (currentTickPids.Count > 0)
 					{
-						_knownPids.TryRemove(pid, out _);
-						_approvedPids.TryRemove(pid, out _);
-					}
-				}
+						foreach (var pid in _knownPids.Keys.ToList())
+						{
+							if (!currentTickPids.Contains(pid))
+							{
+								_knownPids.TryRemove(pid, out _);
+								_approvedPids.TryRemove(pid, out _);
+								_grandfatheredPids.TryRemove(pid, out _);
+							}
+						}
 
-				foreach (var pid in _safePids.Keys.ToList())
-				{
-					if (!currentTickPids.Contains(pid))
-					{
-						_safePids.TryRemove(pid, out _);
-						
-						_approvedPids.TryRemove(pid, out _); 
-					}
-				}
+						foreach (var pid in _safePids.Keys.ToList())
+						{
+							if (!currentTickPids.Contains(pid))
+							{
+								_safePids.TryRemove(pid, out _);
+								_approvedPids.TryRemove(pid, out _);
+							}
+						}
 
-				foreach (var pid in _windowModePids.Keys.ToList())
-				{
-					if (!currentTickPids.Contains(pid))
-					{
-						_windowModePids.TryRemove(pid, out _);
+						foreach (var pid in _grandfatheredPids.Keys.ToList())
+						{
+							if (!currentTickPids.Contains(pid))
+							{
+								_grandfatheredPids.TryRemove(pid, out _);
+							}
+						}
+
+						foreach (var pid in _windowModePids.Keys.ToList())
+						{
+							if (!currentTickPids.Contains(pid))
+							{
+								_windowModePids.TryRemove(pid, out _);
+							}
+						}
 					}
 				}
 
@@ -652,9 +1073,11 @@ namespace SecureAppLocker.Service
 			}
 		}
 
-		private int GetParentProcessId(Process p)
+		private int GetParentProcessId(Process p) => GetParentProcessId(p.Id);
+
+		private int GetParentProcessId(int processId)
 		{
-			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, p.Id);
+			IntPtr hProcess = OpenProcess(ProcessQueryLimitedInformation, false, processId);
 			if (hProcess == IntPtr.Zero)
 				return -1;
 
@@ -762,6 +1185,7 @@ namespace SecureAppLocker.Service
 				bool isActiveAppImmunity = _approvedPids.Values.Contains(appKey);
 
 				bool isParentApproved = false;
+				bool isParentGrandfathered = false;
 				int parentId = GetParentProcessId(p);
 				string parentName = string.Empty;
 				
@@ -773,6 +1197,10 @@ namespace SecureAppLocker.Service
 						{
 							isParentApproved = true;
 						}
+						else if (IsGrandfatheredDescendant(parentId, appKey))
+						{
+							isParentGrandfathered = true;
+						}
 						else
 						{
 							// --- 2. OS CORE PARENT BYPASS ---
@@ -781,7 +1209,7 @@ namespace SecureAppLocker.Service
 								parentName = parentProcess.ProcessName;
                                 string pNameLower = parentName.ToLowerInvariant();
 
-								if (pNameLower == "svchost" || pNameLower == "services" || pNameLower == "taskhostw" || pNameLower == "sihost" || pNameLower == "net")
+								if (OsBackgroundScriptKeys.Contains(appKey) && IsOsServiceHostName(parentName))
 								{
 									isParentApproved = true;
 									_logger.LogInformation($"Auto-bypass granted to {procName} because it was spawned by OS service: {parentName}");
@@ -806,6 +1234,12 @@ namespace SecureAppLocker.Service
 				if (isUsbUnlocked || isGlobalUnlocked || isAppUnlocked || isActiveAppImmunity || isParentApproved)
 				{
 					_approvedPids.TryAdd(p.Id, appKey);
+					return;
+				}
+
+				if (isParentGrandfathered)
+				{
+					_grandfatheredPids.TryAdd(p.Id, appKey);
 					return;
 				}
 
@@ -1034,16 +1468,15 @@ namespace SecureAppLocker.Service
 										}
 									}
 
-									_authCache.Clear();
-									_approvedPids.Clear();
-									_safePids.Clear();
+									string policy = StrictLockPolicy.Normalize(currentConfig.LockNowPolicy);
+									int closedCount = ApplyStrictPolicyTransition(currentConfig, policy, "LOCK_NOW", $"Manual Lock Now (policy: {policy}).");
 									NotifyTrayStatusChanged();
 									NotifyWindowGuardLockNow();
 									NotifyManagerPauseCleared();
-									_logger.LogInformation("Manual Lock Now triggered from tray.");
+									_logger.LogInformation($"Manual Lock Now triggered from tray (policy: {policy}, closed: {closedCount}).");
 									if (currentConfig.EnableLogging)
 									{
-										LogManager.WriteLog("LOCK_NOW", "ALL", "Protection manually re-armed from tray.");
+										LogManager.WriteLog("LOCK_NOW", "ALL", $"Protection manually re-armed from tray (policy: {policy}, closed: {closedCount}).");
 									}
 
 									if (pipeServer.IsConnected)
@@ -1396,15 +1829,15 @@ namespace SecureAppLocker.Service
 											{
 												config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
 												config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
+												config.LockNowPolicy = StrictLockPolicy.Normalize(config.LockNowPolicy);
+												config.SessionLockPolicy = StrictLockPolicy.Normalize(config.SessionLockPolicy);
+												config.UsbRemovalPolicy = StrictLockPolicy.Normalize(config.UsbRemovalPolicy);
 												SaveConfigLocalSuppressWatcher(config);
 												Interlocked.Exchange(ref _appConfig, config);
 												Interlocked.Exchange(ref _usbRecheckRequested, 1);
 												ResetLockoutState();
 												Interlocked.Increment(ref _configRevision);
-												_authCache.Clear();
-												_approvedPids.Clear();
-												_safePids.Clear();
-												_windowModePids.Clear();
+												ApplyStrictPolicyTransition(config, StrictLockPolicy.KeepOpen, "CONFIG_UPDATE", "Configuration updated via IPC.");
 												NotifyTrayStatusChanged();
 												NotifyWindowGuardSync();
 												_logger.LogInformation("Configuration updated securely via IPC.");
