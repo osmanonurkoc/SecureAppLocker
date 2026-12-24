@@ -1,142 +1,221 @@
+<div align="center">
 
+<img width="860" src="assets/banner.png" alt="SecureAppLocker">
 
-# 🔒 SecureAppLocker
+A lightweight, **fail-secure** system-level application locker for Windows built with **WinUI 3** and a background NT Service (`SYSTEM`). Lock Win32, portable, and Microsoft Store apps behind a master password or hardware USB key.
 
-A lightweight, system-level application locker for Windows. Built with a modern **WinUI 3** interface and a robust background NT Service, it intercepts and locks specified applications instantly, requiring a master password for access.
+[![Release](https://img.shields.io/github/v/release/osmanonurkoc/SecureAppLocker?style=flat&color=d99a00&labelColor=1b1b1b)](https://github.com/osmanonurkoc/SecureAppLocker/releases)
+[![Downloads](https://img.shields.io/github/downloads/osmanonurkoc/SecureAppLocker/total?style=flat&color=d99a00&labelColor=1b1b1b)](https://github.com/osmanonurkoc/SecureAppLocker/releases)
+[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-d99a00?style=flat&labelColor=1b1b1b)](#setup)
+[![.NET 10](https://img.shields.io/badge/.NET-10-d99a00?style=flat&labelColor=1b1b1b&logo=dotnet&logoColor=white)](#how-it-works)
+[![WinUI 3](https://img.shields.io/badge/WinUI-3-d99a00?style=flat&labelColor=1b1b1b)](#screenshots)
+[![MIT](https://img.shields.io/badge/license-MIT-d99a00?style=flat&labelColor=1b1b1b)](LICENSE)
 
-Designed with a **"Fail-Secure"** architecture to prioritize your privacy and keep your personal apps strictly personal.
+<a href="https://github.com/osmanonurkoc/SecureAppLocker/releases/latest"><img height="58" src="assets/download.png" alt="Download the latest release"></a>
 
-[![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/osmanonurkoc/SecureAppLocker/releases/latest)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows_10%20%7C%2011-0078D4.svg)]()
-[![Framework](https://img.shields.io/badge/.NET-10.0-512BD4.svg)]()
-[![UI](https://img.shields.io/badge/WinUI-3.0-0078D4.svg)]()
-![Downloads](https://img.shields.io/github/downloads/osmanonurkoc/SecureAppLocker/total)
-![Release](https://img.shields.io/github/v/release/osmanonurkoc/SecureAppLocker)
+[What it protects against](#what-it-protects-against) · [Screenshots](#screenshots) · [Features](#features) · [Setup](#setup) · [How it works](#how-it-works) · [Translations](#translations)
 
-## 📸 Screenshots
+<br>
 
-Instead of cluttering the main page, you can view the Manager Dashboard and Password Prompt designs here:
-👉 **[Check out the Screenshots](./screenshots/)**
+<img title="" src="/Assets/screenshots/Password_Prompt.png" alt="Password prompt shown when opening a locked application" width="446" />
 
----
-
-## 🛡️ SECURITY NOTES
-
-**IMPORTANT PLEASE READ:**
-This software is designed to enforce application locking on shared or personal computers. While it employs strong system-level defenses, it is important to understand its boundaries based on Windows user privileges.
-
-**🛡️ Standard User Protection (Highly Secure):**
-For a standard, non-admin Windows account, this locker is virtually unbreakable:
-* **Service-Level Execution:** The core watchdog runs as a Windows NT Service under the `SYSTEM` account. A Standard User cannot stop, pause, or kill this service via Task Manager.
-* **ACL File Protection:** Configuration files and encrypted password hashes are protected by strict Access Control Lists (ACLs). Standard users cannot read, modify, or delete the lock rules or password files to bypass the system.
-
-**⚠️ Local Administrator Bypasses & Mitigation:**
-Because the Windows OS inherently grants ultimate control to Local Administrators, a user with Admin privileges theoretically has the power to bypass this software. Historically, an admin could bypass the locker by taking ownership of configuration folders, altering registry keys, or disabling the NT Service via `services.msc`.
-
-To combat this, the **System Tools Hardening** feature allows you to comprehensively lock down the operating system. When enabled, SecureAppLocker actively blocks access to the entire suite of core OS utilities an admin would need to safely dismantle the service, including:
-* Command Prompt, PowerShell, and Windows Terminal
-* Registry Editor (`regedit.exe`)
-* Microsoft Management Console (`mmc.exe` and `services.msc`)
-* System Configuration (`msconfig.exe`)
-* Task Manager (`taskmgr.exe`)
-
-While the core background service is designed to trigger a system BSOD if forcefully terminated (neutralizing brute-force process kills), an administrator could normally bypass this defense by gracefully stopping the service via Task Manager or `services.msc`. By placing all of these administrative tools behind the Master Password, System Tools Hardening effectively seals off these vulnerabilities. With these tools secured, booting Windows into Safe Mode (which prevents third-party services from starting) remains the only viable bypass route for a local administrator.
-
-*(Note: We have mitigated the standard Control Panel uninstallation bypass by implementing an independent, SHA-1 hashed uninstall password requirement during the setup phase).*
-
-**USE CASES:**
-* **✓** Parental controls (Highly effective if the child uses a Standard Windows account)
-* **✓** Privacy from roommates, friends, or family sharing the PC
-* **✓** Personal productivity (blocking distracting apps)
-
-**NOT SUITABLE FOR:**
-* **✗** Corporate/business endpoint security
-* **✗** Protecting highly sensitive/financial data from malicious IT experts
-* **✗** Full disk/file encryption (it only locks the app executable, not the raw files on the disk)
+</div>
 
 ---
 
-## ✨ Key Features
+## What it protects against
 
-* **🎛️ Master Protection Switch & Timed Pause (Auto-Rearm):** Toggle the Master Protection Switch in the Protection tab to turn all locks on or off, or pause protection for **5, 15, 30, or 60 minutes**. The background service tracks the timer, so protection turns back on automatically even if Manager is closed. Activity logging can be toggled separately in the **Backup & Logs** tab, with an **Open Audit Log** button to open `audit.log` directly.
-* **🔓 Auto-Unlock on Password Match:** Optionally enable automatic unlocking in the **Protection** tab so apps unlock as soon as the entered password matches, without pressing Enter.
-* **🔌 Hardware USB Key Unlock:** Register one or more USB drives as physical unlock keys. Each key writes a hidden 256-bit `.salkey` file bound to the drive's Volume GUID and storage hardware ID. While an authorized drive is plugged in, password prompts are bypassed; unplugging it clears all active unlock caches immediately.
-* **📦 Portable Configuration Backup (Export / Import JSON):** Export and import your protected apps, System Hardening state, trusted exceptions, and general settings as JSON with **Merge** or **Replace All** modes. Master password hashes, recovery keys, and USB keys are excluded from backups.
-* **📋 Start Menu App Picker:** Pick installed Win32 apps from the built-in Start Menu scanner with search and multi-select, or browse for any `.exe` manually.
-* **🛡️ System Tools Hardening:** Instantly protect critical operating system binaries to prevent local administrators from easily bypassing the locker.
-* **🔒 Strict Parent-Child Process Validation:** The background service uses NTDLL to trace the execution tree of any launched process. If a protected application is spawned by a parent process that is currently unlocked or explicitly trusted, the password prompt is bypassed. This ensures legitimate wrapper scripts and background environments function uninterrupted, while unauthorized invocations remain blocked.
-* **🔍 Audit Logging & Trusted Exceptions UI:** Gain precise control over when locked applications can be invoked by other programs. When an unauthorized background call is intercepted (e.g., a browser extension calling `cmd.exe`), the service silently blocks the process and logs the event instead of throwing a password prompt. You can review these logs in the "Audit Logs" tab and choose to "Trust Parent" or "Trust Command" to selectively whitelist specific executions. You can also use the "Clear All" or individual "Ignore" buttons to manage and clean up your log history.
-* **✳️ Wildcard (\*) Support:** The Trusted Exceptions system fully supports wildcard characters. Instead of constantly updating exception lists for dynamically changing installer paths (e.g., `VSCodeUserSetup-x64-1.132.0.tmp`), you can define a rule using an asterisk like `VSCodeUserSetup-*.tmp`. The engine securely converts this into a regex pattern to grant seamless access to future updates while keeping your ghost process lists clean.
-* **🖱️ Context Menu "Trusted Run":** A "Run via SecureAppLocker" option is integrated directly into the Windows right-click context menu. This allows you to launch any executable with a temporary, one-time "Parent Immunity" after verifying your master password, supporting both standard and elevated administrator privileges. Once the application closes, the temporary clearance vanishes.
-* **🛡️ Elevate from Password Prompt:** Check the **Run as Administrator** option directly inside the password prompt to launch an unlocked application with elevated privileges in a single step, while keeping the standard unlock timeout active.
-* **⚡ Smart Metadata Detection:** Does not just rely on easily spoofable `.exe` file names. It extracts and verifies the `OriginalFilename` and `ProductName` directly from the executable's metadata to prevent simple rename bypasses.
-* **⏱️ Granular Timeout Controls:** Temporarily unlock specific apps for a custom duration (e.g., 5, 15, or 60 minutes), or use "Global Unlock" to freely use all protected apps for a defined time window.
-* **🔄 State Management & SafePID Resets:** Internal process caching is strictly maintained. SafePIDs and active application immunities are immediately purged and reset whenever the configuration is updated or the Windows session is locked, ensuring no permissions linger.
-* **⚙️ Adjustable Micro-Polling:** Control the background service's process scanning interval directly from the UI. Find your perfect balance between CPU performance and millisecond-level instant locking.
-* **🔒 Zero-Trust Session Lock (Auto-Reset):** Integrates tightly with Windows Terminal Services (WTS). The moment you lock your Windows session (Win+L), all active unlocked app caches are instantly wiped. Your apps are immediately secure when you step away.
-* **🧱 Fail-Secure Architecture:** If the user forcefully closes the password prompt (UI), the background service enters *Lockdown Mode*. Protected apps will be instantly killed without a prompt, locking out the user completely until the UI is manually restarted.
-* **🔌 Session-Independent IPC:** Uses robust Named Pipes to communicate securely between the SYSTEM-level background service (Session 0) and the user-level UI (Session 1).
-* **🔑 Offline Recovery & Uninstaller Protection:** Generates a locally encrypted DPAPI recovery key so you can reset your Master Password without needing an internet connection. Furthermore, the installer demands a custom uninstall password to stop unauthorized removals.
-* **🌍 Dynamic Multi-Language Support:** Switch the interface language for both Manager and the Password Prompt live from the **Language** tab using single-file external JSON translations in the `Languages` folder. Missing keys automatically fall back to built-in English, and translators can test edits instantly via the **Reload** button.
-* **🎨 WinUI 3 Settings-Style UI & Update Checks:** A horizontal Windows 11 Settings-style dashboard with Mica backdrop, split navigation (`Apps`, `Protection`, `USB Keys`, `Password`, `Backup & Logs`, `Audit Logs`, `Language`, and `About`), and built-in GitHub Releases update checking.
+SecureAppLocker enforces application locking at the system level, though its security boundaries depend on Windows account privileges.
 
-## 🚀 Getting Started
+| Who is at the PC                                        | How well it holds                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Standard Windows account**                            | Virtually unbreakable. The core watchdog runs as a Windows NT Service under `SYSTEM` (cannot be stopped, paused, or killed), and config/password files are protected with strict ACLs so standard users cannot read, modify, or delete them.                                                         |
+| **Local administrator**                                 | Windows grants local admins full control. While forcefully killing the background service (e.g., via Task Manager) triggers a protective BSOD, an admin can still stop it gracefully via the NT Service Control Manager (`services.msc`), edit the registry, or take ownership of the config folder. |
+| **Local administrator, with System Tools Hardening on** | Closes those graceful bypass routes by placing Command Prompt, PowerShell, Windows Terminal, Registry Editor, MMC (`services.msc`), System Configuration (`msconfig`), and Task Manager behind the master password. Booting Windows into **Safe Mode** remains the only viable bypass.               |
 
-### System Requirements
-* **OS:** Windows 10 (Version 1809 or later) or Windows 11.
-* **Privileges:** Local Administrator rights are required to install and run the background service.
+*(Standard Control Panel removal is separately protected by an independent, SHA-1 hashed uninstall password set during installation. Critical Windows processes such as `explorer.exe`, `dwm.exe`, `lsass.exe`, and `svchost.exe` are permanently excluded so the OS shell cannot be accidentally locked.)*
 
-### Initial Setup & Installation
-1. **Download:** Grab the latest installer from the **Releases** page.
-2. **Install & Secure:** Run the setup. **Crucial:** During installation, you will be required to set an *Uninstall Password*. Keep this safe! This step also installs the UI components and registers the `SecureAppLocker` background service with Windows.
-3. **First Launch:** Open **SecureAppLocker Manager** from your Start menu. **Important Note:** The default Master Password is **`1234`**. You will need this to authenticate and access the manager interface for the very first time. 
-4. **Change Master Password:** Once inside, it is highly recommended to change the default password immediately via the settings. Make sure to safely save the generated Recovery Key.
-5. **Add Protected Apps:** The Master Protection Switch is toggled **ON** by default upon launch. Use **Select from Start Menu...** to pick installed Win32 apps from a searchable list, or click **Browse & Add Executable...** to add any `.exe` manually. The manager automatically reads the executable's internal metadata for accurate tracking.
+| Good for                                                                    | Not made for                                                                     |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Parental controls (strongest with a Standard Windows account for the child) | Corporate or enterprise endpoint security                                        |
+| Privacy from roommates, friends, or family on a shared PC                   | Defending highly sensitive or financial data from dedicated IT experts           |
+| Personal productivity (blocking distracting apps)                           | Disk or file encryption (locks app execution and windows, not raw files on disk) |
 
-## 🧠 How It Works (Under the Hood)
+---
 
-Windows has strict boundaries between background services and the user's desktop interface (Session 0 Isolation). SecureAppLocker elegantly solves this by splitting the workload:
-1. **The Watchdog (NT Service):** Runs silently as `SYSTEM`. Its only job is to aggressively monitor processes. When a locked app is launched, it kills it instantly and sends a signal through a Named Pipe.
-2. **The UI Companion:** Runs in the user's session. It listens for the service's signals and displays the modern WinUI 3 password prompt. If authenticated, it tells the service to whitelist the app temporarily.
+## Screenshots
 
-### ⚠️ Known Behaviors & Best Practices
+| Apps                                                                                                                                           | App Picker                                                                                                                                                      | Protection                                                                                                                                                |
+|:----------------------------------------------------------------------------------------------------------------------------------------------:|:---------------------------------------------------------------------------------------------------------------------------------------------------------------:|:---------------------------------------------------------------------------------------------------------------------------------------------------------:|
+| <img title="" src="/Assets/screenshots/Tab_Apps.png" alt="Blocked apps list with search, app icons, lock mode toggles, and enable switches" /> | <img title="" src="\Assets\screenshots\Start_Menu_App_Selector.png" alt="Categorized Start Menu picker showing running and Microsoft Store apps with badges" /> | <img title="" src="/Assets/screenshots/Tab_Protection.png" alt="Master switch, temporary pause, System Hardening, lock policies, and lockout settings" /> |
+| **USB Keys**                                                                                                                                   | **Backup &amp; Logs**                                                                                                                                           | **Trusted Exceptions**                                                                                                                                    |
+| <img title="" src="/Assets/screenshots/Tab_USB_Keys.png" alt="Registered USB hardware keys and USB removal policy" />                          | <img title="" src="/Assets/screenshots/Tab_Backup_Logs.png" alt="JSON backup export/import, automatic audit.log retention, and manual log clearing" />          | <img title="" src="/Assets/screenshots/Trusted_Exceptions.png" alt="Audit logs and wildcard trusted exception editor" />                                  |
+| **System Tray**                                                                                                                                | **Masked Notification**                                                                                                                                         | **Language**                                                                                                                                              |
+| <img title="" src="/Assets/screenshots/System_Tray_Icons.png" alt="System tray companion menu with live protection status and Lock Now" />     | <img title="" src="/Assets/screenshots/Masked_Notifications.png" alt="Privacy-masked Windows alert shown when Background-Safe mode hides an app popup" />       | <img title="" src="/Assets/screenshots/Tab_Language.png" alt="Live multi-language switcher and community translation reload" />                           |
 
-*   **Startup Synchronization Delay:** Because the core watchdog runs at the system level (`SYSTEM`), it initializes and begins protecting your computer before you even log into Windows. However, the Password Prompt UI (`SecureAppLocker.UI`) is a user-level application triggered via the Windows Registry upon login. This creates a brief timing gap. If you attempt to launch a protected application immediately after logging into Windows, the service will instantly lock and kill the app, but the password prompt UI may not appear right away because it is still booting up in the background. If this happens, simply wait a few seconds for your startup programs to load, and try launching the application again.
-*   **Initial Launch Arguments & Elevation Loss:** The default double-click Password Prompt UI cannot capture original launch arguments or automatically preserve an initial "Run as Administrator" request from the intercepted launch. Once authenticated, the UI launches the application without the original parameters. If you need elevated privileges, check the **Run as Administrator** box directly inside the password prompt before unlocking. To launch an application with custom command-line arguments or one-time parent immunity, use the **"Run via SecureAppLocker"** right-click context menu option instead.
-*   **Handling Bulk Package Managers (Winget, Scoop):** When using command-line package managers to perform bulk application upgrades, the operating system often breaks the process tree by delegating the actual installation tasks to background OS services or COM objects. Because of this broken chain, parent-child immunity cannot reliably propagate to the extracted setup files. If you have **System Tools Hardening** enabled, these bulk updates will likely be intercepted and blocked. Use the **Temporary Pause (Auto-Rearm)** buttons (for example, 15 or 30 minutes) in the Manager **Protection** tab before running bulk upgrades with Winget, Scoop, or similar tools.
+All Manager tabs and UI views are in [`screenshots/`](screenshots/).
 
-## 🤖 Development & Vibe Coding
+---
 
-**Full Transparency:** This project was brought to life with the support of **"vibe coding"** (roughly 50% AI assistance).
+## Features
 
-However, do not let that fool you. This is not raw, unchecked output. Every single line of code was meticulously reviewed, manually refactored, and heavily battle-tested. The application underwent long-duration stress tests, edge-case evaluations, and complex IPC/Session 0 deadlock scenarios to ensure maximum stability, zero memory leaks, and a perfectly reliable "fail-secure" environment.
+### Per-app lock modes
 
-## 🤝 Contributing & Bug Reports
+Choose how each application is protected individually in the **Apps** tab:
 
-Contributions, feature requests, translations, and bug reports are highly welcome!
-* **Found a bug?** The Windows process architecture can be tricky across different setups. Please open an **Issue** with steps to reproduce, and specify your Windows version.
-* **Want to contribute?** Feel free to fork the repository, create a feature branch, and submit a **Pull Request**.
+| Mode                         | How it works                                                                                                                                                                             | Best for                                                      |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| **Strict (Process)**         | Terminates the app immediately on launch until the master password is verified, then relaunches it.                                                                                      | Browsers, games, admin tools, and maximum privacy.            |
+| **Background-Safe (Window)** | Keeps startup and tray apps running in the background while cloaking their windows (invisible, click-through, removed from taskbar and `Alt+Tab`) and hiding custom notification popups. | Messaging, mail, and tray apps (WhatsApp, Telegram, Discord). |
 
-### 🌍 Adding or Updating a Translation
+- **Masked Notification Alerts:** When Background-Safe mode hides an app's custom popup, SecureAppLocker can show a privacy-masked Windows alert (with unread count) without exposing message content. Clicking it opens the password prompt. Toggleable in **Protection**.
+- **Orphan Window Recovery:** Cloaked window state is saved to `cloaked_state.json`, so if the UI companion restarts unexpectedly, hidden windows are cleanly adopted or restored.
+- **UIPI Safety Fallback:** If an elevated (Admin) Window-mode app cannot be hidden from user space due to Windows UIPI, the `SYSTEM` service automatically falls back to terminating it and triggering the password prompt.
 
-SecureAppLocker uses single-file flat JSON translations with automatic English fallback. No coding tools or recompilation are required.
+### App discovery & Microsoft Store support
 
-👉 **[Read the step-by-step Translation Guide on the Wiki](https://github.com/osmanonurkoc/SecureAppLocker/wiki/Translation-Guide)** (covers Notepad editing, live testing, browser-only Pull Requests, and an Issue fallback).
+- **Categorized App Picker & Instant Search:** **Select from Start Menu...** groups apps into **All Apps**, **Running** (with live count and `Running` badges), and **Start Menu** tabs with search and multi-select—or use **Browse & Add Executable...** for any `.exe`. The blocked list supports instant search by filename, product name, or package name.
+- **Microsoft Store (UWP / MSIX) Support:** Installed Store and WinUI apps appear alongside Win32 apps with a **Store** badge and package icons. Rules match by `PackageFamilyName` so Store and Win32 editions (such as Spotify or Telegram) do not collide, support both `ApplicationFrameHost.exe` and WebView2-hosted apps, and relaunch via `explorer.exe shell:AppsFolder\<AUMID>` after unlocking.
+- **Real App Icons:** Displays native Win32 and Store icons, resolving updated or portable executable paths automatically via a lightweight `icon-paths.json` cache.
 
-Quick checklist before opening a Pull Request:
-1. Copy `Languages/en.template.json` to `Languages/<code>.json` using the language's [ISO 639-1 code](https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes), update `meta` (keep `version` current and preserve original authors when updating an existing file), and translate the values under `strings`.
-2. **Quality & fit:** Do not submit raw, unreviewed machine translations, and keep button and tab labels concise so text does not overflow.
-3. **Test live (required):** Drop the file into **Language > Open Languages Folder**, click **Reload**, and check every tab in Manager plus the password prompt.
-4. **Validate (required for PRs):** Run the validation script from the repository root (compatible with built-in Windows PowerShell 5.1 and PowerShell 7) and confirm there are no errors. GitHub Actions also runs this check automatically on translation PRs:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\Validate-Languages.ps1
-   ```
+### Locking, unlocking & policies
 
-## 📄 License
+- **App-Specific & Global Unlock:** Unlock a single app or all protected apps for a custom duration (e.g., 5, 15, or 60 minutes), or set `0` for instant single-launch unlocking.
+- **Master Switch & Temporary Pause (Auto-Rearm):** Toggle all locks globally or pause protection for **5, 15, 30, or 60 minutes**. The service owns the countdown, so protection re-arms automatically even if Manager is closed.
+- **System Tray Companion:** Shows live protection status (active, disabled, pause/global-unlock countdown, or connected USB key label) directly from the tray, with quick **Open Manager** and **Lock Now** actions.
+- **Independent Lock Policies:** Configure separate behavior for already-open **Strict-mode** apps across three triggers:
+  - Tray **Lock Now** (*Protection* tab)
+  - **Windows Lock Screen** (<kbd>Win</kbd> + <kbd>L</kbd>, via WTS session monitoring, *Protection* tab)
+  - **USB Key Removal** (*USB Keys* tab)
+    Each trigger independently lets you **Keep open apps (block new launches only)**, **Close System Hardening tools only (Recommended)**, or **Close all Strict-mode apps**.
+- **Session-Preserving Routine Transitions:** Auto-Rearm, **Resume Now**, toggling the Master Switch, and saving settings always keep already-open Strict apps and their active child processes running while blocking new launches. Background-Safe windows hide immediately on every lock event.
+- **Prompt Convenience:** Optional **Auto-Unlock on Password Match** (no Enter needed), a **Run as Administrator** checkbox inside the prompt, and a live **Caps Lock** warning indicator.
+- **Context Menu "Trusted Run":** Right-click any `.exe` and select **Run via SecureAppLocker** to launch it with temporary, one-time Parent Immunity (standard or elevated) that expires as soon as the app exits.
 
-This project is licensed under the [MIT License](LICENSE).
+### Hardware USB key
 
-----------
+Register one or more USB drives as physical unlock keys. While an authorized drive is plugged in, password prompts are bypassed; unplugging it immediately clears all unlock caches and applies your configured USB removal policy.
 
-*Created by [@osmanonurkoc](https://osmanonurkoc.com)*
+Each drive stores a hidden 256-bit `.salkeys` entry bound to its Volume GUID and storage Hardware ID, allowing a single USB drive to unlock multiple PCs without overwriting other machines' keys. Legacy `.salkey` drives remain supported.
+
+### Against workarounds
+
+| Attempt                             | What happens                                                                                                                                                                                                                                                    |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Renaming the `.exe`**             | Win32 rules verify `OriginalFilename` and `ProductName` from file metadata; Store apps match by `PackageFamilyName`.                                                                                                                                            |
+| **Guessing the password**           | Configurable **Failed Attempt Lockout** (`3–20` attempts, `1–60` minutes) blocks verification in both the password prompt and Manager, and persists across restarts.                                                                                            |
+| **Force-closing the UI prompt**     | The **UI Companion Watchdog** automatically relaunches `SecureAppLocker.UI` in the active session. While unavailable, Strict apps stay blocked in *Lockdown Mode* and Window-mode rules fall back to process termination.                                       |
+| **Force-killing the service**       | Forcefully terminating the `SYSTEM` service (e.g., via Task Manager) triggers a protective BSOD, while graceful service stops via `services.msc` are blocked when System Tools Hardening is enabled. Normal shutdowns and authorized uninstalls are unaffected. |
+| **Spawning from another app**       | **NTDLL parent-child validation** traces the process tree: launches from unlocked or trusted parents pass seamlessly; unauthorized background calls are silently blocked and logged.                                                                            |
+| **Using Windows admin tools**       | **System Tools Hardening** locks `cmd`, `powershell`, `pwsh`, `WindowsTerminal`/`wt`, `wscript`, `cscript`, `regedit`, `mmc`, `net`, `wmic`, `msconfig`, and `taskmgr`.                                                                                         |
+| **Uninstalling without permission** | Setup requires the independent SHA-1 hashed uninstall password created during installation.                                                                                                                                                                     |
+
+<details>
+<summary>Trusted exceptions, wildcards &amp; activity logs</summary>
+
+- **Blocked Ghost Processes:** When another program invokes a locked tool in the background (for example, a browser extension calling `cmd.exe`), the service blocks it silently and records it in **Audit Logs** instead of interrupting you with a prompt. From there you can click **Trust Parent**, **Trust Command**, **Ignore**, or **Clear All**.
+- **Wildcard (`*`) Rules & Continuity:** Trusted parent and command rules support `*` wildcards converted to regex—for example, `VSCodeUserSetup-*.tmp` covers every future installer version such as `VSCodeUserSetup-x64-1.132.0.tmp`. Active Trusted Run trees and multi-level trusted parent chains survive lock transitions.
+- **Activity Logging & Auto-Cleanup:** Toggle file activity logging (`audit.log`) in **Backup & Logs**, open it directly with **Open Audit Log**, set automatic retention (*Never*, *7*, *14*, *30 [Recommended]*, or *90 days*—pruned at startup, every 6 hours, and when settings change), or wipe it manually with **Clear Log**.
+
+</details>
+
+<details>
+<summary>Backup, recovery, UI &amp; languages</summary>
+
+- **Portable JSON Backup:** Export and import protected apps (including Store rules and lock modes), System Hardening state, trusted exceptions, lock policies, lockout settings, masked alerts, and log retention using **Merge** or **Replace All**. Passwords, recovery keys, and USB keys are never exported.
+- **Offline Recovery:** Generates a locally encrypted DPAPI recovery key so you can reset your master password without internet access.
+- **WinUI 3 Settings-Style Dashboard:** Windows 11 interface with Mica backdrop, Fluent navigation icons, split navigation (`Apps`, `Protection`, `USB Keys`, `Password`, `Backup & Logs`, `Audit Logs`, `Language`, `About`), and built-in GitHub Releases update checks.
+- **Live Multi-Language Support:** Switch the interface language for both Manager and the password prompt live from the **Language** tab using external single-file JSON translations. Missing keys automatically fall back to English.
+
+</details>
+
+---
+
+## Setup
+
+**Requirements:** Windows 10 (1809 or later; 2004 / build 19041+ for Microsoft Store app discovery) or Windows 11, and local administrator rights to install the service.
+
+1. Download the installer from the [latest release](https://github.com/osmanonurkoc/SecureAppLocker/releases/latest).
+2. Run setup and set an **Uninstall Password**. Keep it safe—it is required to uninstall SecureAppLocker.
+3. Open **SecureAppLocker Manager** from the Start menu and sign in with the default master password `1234`.
+4. Change the master password immediately in **Password**—doing so automatically generates your offline DPAPI **Recovery Key**, which you should save somewhere safe.
+5. Add apps with **Select from Start Menu...** or **Browse & Add Executable...**, pick **Strict** or **Background-Safe** per app, and click **Save Configuration**.
+
+> [!IMPORTANT]
+> Anyone who reads this page knows the default password (`1234`). Change it immediately before relying on the locks.
+
+> [!NOTE]
+> **Upgrading from an earlier version:** Running the newer installer over an existing installation preserves your master password, rules, and settings. Legacy rules whose executable path is inside `C:\Program Files\WindowsApps\` automatically upgrade to Store rules when Manager opens—click **Save Configuration** once to persist them.
+
+---
+
+## How it works
+
+Windows enforces **Session 0 Isolation** between background services and user desktops, so SecureAppLocker splits its architecture across two components communicating over session-independent **Named Pipes**:
+
+1. **The Watchdog (`SecureAppLocker.Service`):** Runs silently as `SYSTEM` in Session 0. Monitors processes at an adjustable micro-polling interval (`50–2000 ms`) with cached metadata, enforces lock policies and `SafePID` / immunity resets on state changes, tracks WTS session locks and USB drives, maintains `audit.log`, and keeps the UI companion running.
+2. **The UI Companion (`SecureAppLocker.UI`):** Runs in your interactive desktop session. Displays the WinUI 3 password prompt, manages the system tray status and masked notifications, runs `WindowGuardManager` for Background-Safe window cloaking, and relaunches unlocked apps.
+
+```mermaid
+sequenceDiagram
+    participant A as Locked app
+    participant S as Service (SYSTEM / Session 0)
+    participant U as UI Companion (Your session)
+    A->>S: process starts (Strict mode)
+    S->>A: terminates process
+    S->>U: Named Pipe: prompt for password
+    U->>S: master password verified
+    S->>S: caches timed unlock
+    U->>A: relaunches app (EXE or shell:AppsFolder)
+```
+
+In **Background-Safe (Window)** mode, the service lets the process stay running while `WindowGuardManager` cloaks its windows in your session and requests password verification over the same Named Pipe.
+
+<details>
+<summary>Known behaviors &amp; best practices</summary>
+
+- **Brief startup delay after login:** Because the `SYSTEM` service starts before Windows login while `SecureAppLocker.UI` launches with your user session, opening a locked app during the first few seconds after signing in may close it before the prompt finishes initializing. Wait a moment and try again.
+- **Launch arguments & elevation:** Standard intercepted launches cannot preserve original command-line arguments or an initial "Run as administrator" click. Check **Run as Administrator** directly inside the prompt for elevation, or right-click the executable and choose **Run via SecureAppLocker** to launch with arguments and one-time parent immunity.
+- **Bulk package managers (Winget, Scoop):** Bulk upgraders often hand setup tasks off to separate Windows services or COM hosts, breaking the parent-child process chain. If **System Tools Hardening** is enabled, use **Temporary Pause (Auto-Rearm)** (e.g., 15 or 30 minutes) before running bulk upgrades.
+- **Native Windows toast notifications in Background-Safe mode:** Background-Safe hides an app's own custom popup windows, but native Windows toast banners (such as WhatsApp or Discord with OS alerts enabled) are rendered by Windows itself. Disable message previews in the app's settings or switch the app to **Strict** mode if you want toast text hidden too.
+
+</details>
+
+---
+
+## Translations
+
+SecureAppLocker uses single-file flat JSON translations with automatic English fallback—no coding tools or recompilation required.
+
+Copy `Languages/en.template.json` to `Languages/<code>.json` using the [ISO 639-1 code](https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes), translate the values under `strings`, and test live with **Language > Open Languages Folder** and **Reload**.
+
+<details>
+<summary>Checklist before opening a pull request</summary>
+
+1. Update `meta` (keep `version` current and preserve original authors when editing an existing file).
+2. Avoid raw, unreviewed machine translations, and keep button and tab labels concise so text does not overflow.
+3. Verify every tab in Manager and the password prompt.
+4. Run the validation script from the repo root (compatible with Windows PowerShell 5.1 and PowerShell 7; GitHub Actions also runs this automatically on translation PRs):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Validate-Languages.ps1
+```
+
+</details>
+
+The [Translation Guide](https://github.com/osmanonurkoc/SecureAppLocker/wiki/Translation-Guide) in the wiki covers every step, including Notepad editing, browser-only pull requests, and an Issue fallback.
+
+---
+
+## Development & Contributing
+
+Bug reports, feature ideas, translations, and pull requests are welcome. For bugs, please include steps to reproduce and your Windows version, since process and window behavior varies across builds.
+
+**Full transparency:** This project was built with **"vibe coding"** (roughly 50% AI assistance). Every line was reviewed and refactored by hand, then put through long-duration stress tests covering Session 0 / IPC deadlocks, window cloaking edge cases, memory stability, and fail-secure recovery.
+
+<div align="center">
+
+---
+
+<sub>[MIT License](LICENSE) · Created by [@osmanonurkoc](https://osmanonurkoc.com)</sub>
+</div>
