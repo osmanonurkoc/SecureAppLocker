@@ -34,9 +34,11 @@ namespace SecureAppLocker.Manager
         private UpdateCheckResult? _lastUpdateResult;
         private bool _isPopulatingLanguages;
         private bool _isPopulatingLockPolicies;
+        private bool _isPopulatingLogRetention;
         private string _currentPageTag = "Apps";
 
         private sealed record PolicyOptionItem(string Value, string Label);
+        private sealed record RetentionOptionItem(int Days, string Label);
         public ObservableCollection<AppLockRule> AppsList { get; set; } = new ObservableCollection<AppLockRule>();
         public ObservableCollection<AppLockListItem> FilteredAppsList { get; } = new ObservableCollection<AppLockListItem>();
         public ObservableCollection<AppLockRule> SystemAppsList { get; set; } = new ObservableCollection<AppLockRule>();
@@ -348,6 +350,7 @@ namespace SecureAppLocker.Manager
                     tempConfig.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
                     tempConfig.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
                     tempConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
+                    tempConfig.LogRetentionDays = LogRetentionPolicy.Normalize(_config.LogRetentionDays);
                     tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -471,7 +474,9 @@ namespace SecureAppLocker.Manager
             _config.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
             _config.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
             _config.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
+            _config.LogRetentionDays = LogRetentionPolicy.Normalize(_config.LogRetentionDays);
             PopulateLockPolicyComboBoxes();
+            PopulateLogRetentionComboBox();
 
             if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
             {
@@ -1068,6 +1073,7 @@ namespace SecureAppLocker.Manager
                 UpdatePauseUiState();
                 UpdateLanguageMetaText();
                 PopulateLockPolicyComboBoxes();
+                PopulateLogRetentionComboBox();
                 RefreshUsbStatusAsync();
             });
         }
@@ -1394,6 +1400,12 @@ namespace SecureAppLocker.Manager
                     }
 
                     string fileName = System.IO.Path.GetFileName(filePath);
+
+                    if (CriticalSystemProcesses.IsCritical(fileName))
+                    {
+                        ShowInfo(LocalizationManager.F("Apps.CriticalProcessBlocked", "{0} is a critical Windows system process and cannot be locked.", fileName));
+                        return;
+                    }
 
                     // File selected, extract metadata (OriginalFilename, ProductName)
                     var versionInfo = System.Diagnostics.FileVersionInfo.GetVersionInfo(filePath);
@@ -2081,6 +2093,9 @@ namespace SecureAppLocker.Manager
             try
             {
                 string fileName = System.IO.Path.GetFileName(filePath);
+                if (CriticalSystemProcesses.IsCritical(fileName))
+                    return false;
+
                 var versionInfo = System.Diagnostics.FileVersionInfo.GetVersionInfo(filePath);
 
                 string originalName = versionInfo.OriginalFilename ?? string.Empty;
@@ -2263,6 +2278,100 @@ namespace SecureAppLocker.Manager
             catch (Exception ex)
             {
                 ShowError(LocalizationManager.F("BackupLogs.OpenLogFailed", "Failed to open log file: {0}", ex.Message));
+            }
+        }
+
+        private void PopulateLogRetentionComboBox()
+        {
+            if (LogRetentionComboBox == null) return;
+
+            _isPopulatingLogRetention = true;
+            try
+            {
+                var options = new List<RetentionOptionItem>
+                {
+                    new(0, LocalizationManager.T("BackupLogs.RetentionNever", "Never (Keep forever)")),
+                    new(7, LocalizationManager.T("BackupLogs.Retention7Days", "Delete entries older than 7 days")),
+                    new(14, LocalizationManager.T("BackupLogs.Retention14Days", "Delete entries older than 14 days")),
+                    new(30, LocalizationManager.T("BackupLogs.Retention30Days", "Delete entries older than 30 days (Recommended)")),
+                    new(90, LocalizationManager.T("BackupLogs.Retention90Days", "Delete entries older than 90 days"))
+                };
+
+                LogRetentionComboBox.ItemsSource = options;
+                int normalized = LogRetentionPolicy.Normalize(_config.LogRetentionDays);
+                LogRetentionComboBox.SelectedItem = options.FirstOrDefault(o => o.Days == normalized) ?? options[3];
+            }
+            finally
+            {
+                _isPopulatingLogRetention = false;
+            }
+        }
+
+        private async void LogRetentionComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isPopulatingLogRetention || _config == null || LogRetentionComboBox?.SelectedItem is not RetentionOptionItem selected)
+                return;
+
+            int normalized = LogRetentionPolicy.Normalize(selected.Days);
+            if (_config.LogRetentionDays != normalized)
+            {
+                _config.LogRetentionDays = normalized;
+                await SaveConfigAndNotifyAsync(LocalizationManager.T("BackupLogs.RetentionSaved", "Log retention period updated."));
+            }
+        }
+
+        private async void ClearActivityLog_Click(object sender, RoutedEventArgs e)
+        {
+            StatusInfoBar.IsOpen = false;
+
+            try
+            {
+                string logPath = LogManager.GetLogFilePath();
+                if (!File.Exists(logPath))
+                {
+                    ShowInfo(LocalizationManager.T("BackupLogs.LogNotCreated", "Log file has not been created yet."));
+                    return;
+                }
+
+                var dialog = new ContentDialog
+                {
+                    Title = LocalizationManager.T("BackupLogs.ClearLogDialogTitle", "Clear Activity Log"),
+                    Content = new TextBlock
+                    {
+                        Text = LocalizationManager.T("BackupLogs.ClearLogConfirmMsg", "Permanently delete all entries in audit.log? This action cannot be undone."),
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    PrimaryButtonText = LocalizationManager.T("BackupLogs.ClearLogAction", "Clear Log"),
+                    CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = this.Content.XamlRoot
+                };
+
+                var result = await dialog.ShowAsync();
+                if (result != ContentDialogResult.Primary)
+                    return;
+
+                string? reply = await SendCommandPipeRequestAsync("CLEAR_AUDIT_LOG");
+                if (reply == "SUCCESS")
+                {
+                    ShowSuccess(LocalizationManager.T("BackupLogs.LogCleared", "Activity log cleared successfully."));
+                }
+                else if (reply == "EMPTY")
+                {
+                    ShowInfo(LocalizationManager.T("BackupLogs.LogNotCreated", "Log file has not been created yet."));
+                }
+                else
+                {
+                    bool cleared = LogManager.ClearLog();
+                    if (cleared)
+                        ShowSuccess(LocalizationManager.T("BackupLogs.LogCleared", "Activity log cleared successfully."));
+                    else
+                        ShowInfo(LocalizationManager.T("BackupLogs.LogNotCreated", "Log file has not been created yet."));
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowError(LocalizationManager.F("BackupLogs.ClearLogFailed", "Failed to clear log file: {0}", ex.Message));
             }
         }
 
@@ -2741,7 +2850,8 @@ namespace SecureAppLocker.Manager
                     ShowMaskedNotificationAlerts = activeConfig.ShowMaskedNotificationAlerts,
                     LockNowPolicy = StrictLockPolicy.Normalize(activeConfig.LockNowPolicy),
                     SessionLockPolicy = StrictLockPolicy.Normalize(activeConfig.SessionLockPolicy),
-                    UsbRemovalPolicy = StrictLockPolicy.Normalize(activeConfig.UsbRemovalPolicy)
+                    UsbRemovalPolicy = StrictLockPolicy.Normalize(activeConfig.UsbRemovalPolicy),
+                    LogRetentionDays = LogRetentionPolicy.Normalize(activeConfig.LogRetentionDays)
                 };
 
                 string json = System.Text.Json.JsonSerializer.Serialize(backup, BackupJsonOptions);
@@ -2786,7 +2896,8 @@ namespace SecureAppLocker.Manager
                         continue;
 
                     string name = app.Name.Trim();
-                    if (name.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+                    bool isStoreRule = !string.IsNullOrWhiteSpace(app.PackageFamilyName) || !string.IsNullOrWhiteSpace(app.Aumid);
+                    if (!isStoreRule && CriticalSystemProcesses.IsCritical(name))
                         continue;
 
                     var clean = new AppLockRule
@@ -2880,6 +2991,8 @@ namespace SecureAppLocker.Manager
                 {
                     if (rule == null || string.IsNullOrWhiteSpace(rule.Name))
                         return;
+                    if (!rule.IsStoreApp && CriticalSystemProcesses.IsCritical(rule.Name))
+                        return;
                     if (finalHardening && IsSystemToolRule(rule))
                         return;
                     if (!IsDuplicateRule(finalApps, rule))
@@ -2927,6 +3040,7 @@ namespace SecureAppLocker.Manager
                     freshConfig.LockNowPolicy = StrictLockPolicy.Normalize(backup.LockNowPolicy);
                     freshConfig.SessionLockPolicy = StrictLockPolicy.Normalize(backup.SessionLockPolicy);
                     freshConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(backup.UsbRemovalPolicy);
+                    freshConfig.LogRetentionDays = LogRetentionPolicy.Normalize(backup.LogRetentionDays);
                 }
                 else
                 {
@@ -3028,6 +3142,7 @@ namespace SecureAppLocker.Manager
             tempConfig.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
             tempConfig.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
             tempConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
+            tempConfig.LogRetentionDays = LogRetentionPolicy.Normalize(_config.LogRetentionDays);
             tempConfig.ProtectedApps = _config.ProtectedApps.ToList();
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -3206,6 +3321,7 @@ namespace SecureAppLocker.Manager
                 freshConfig.LockNowPolicy = StrictLockPolicy.Normalize(_config.LockNowPolicy);
                 freshConfig.SessionLockPolicy = StrictLockPolicy.Normalize(_config.SessionLockPolicy);
                 freshConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(_config.UsbRemovalPolicy);
+                freshConfig.LogRetentionDays = LogRetentionPolicy.Normalize(_config.LogRetentionDays);
                 freshConfig.ProtectedApps = _config.ProtectedApps.ToList();
                 freshConfig.TrustedParents = _config.TrustedParents.ToList();
                 freshConfig.TrustedCommands = _config.TrustedCommands.ToList();
@@ -3707,5 +3823,6 @@ namespace SecureAppLocker.Manager
         public string LockNowPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
         public string SessionLockPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
         public string UsbRemovalPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
+        public int LogRetentionDays { get; set; } = LogRetentionPolicy.DefaultDays;
     }
 }

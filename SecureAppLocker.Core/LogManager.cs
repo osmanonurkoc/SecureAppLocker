@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -16,6 +17,8 @@ namespace SecureAppLocker.Core
 
     public static class LogManager
     {
+        private static readonly object _logLock = new object();
+
         public static string GetLogFilePath()
         {
             string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
@@ -25,29 +28,128 @@ namespace SecureAppLocker.Core
 
         public static void WriteLog(string action, string appName, string details)
         {
-            try
+            lock (_logLock)
+            {
+                try
+                {
+                    string logPath = GetLogFilePath();
+                    string? dir = Path.GetDirectoryName(logPath);
+                    if (!string.IsNullOrEmpty(dir))
+                        Directory.CreateDirectory(dir);
+
+                    var entry = new LogEntry
+                    {
+                        Timestamp = DateTime.Now,
+                        Action = action,
+                        AppName = appName,
+                        Details = details
+                    };
+
+                    string jsonLine = JsonSerializer.Serialize(entry, ConfigManager.JsonOptions);
+
+                    using (var fs = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                    using (var writer = new StreamWriter(fs))
+                    {
+                        writer.WriteLine(jsonLine);
+                    }
+
+                    EnforceLogSecurity(logPath);
+                }
+                catch { /* Fail silently to not crash the service */ }
+            }
+        }
+
+        public static int PruneOldEntries(int retentionDays)
+        {
+            int normalizedDays = LogRetentionPolicy.Normalize(retentionDays);
+            if (normalizedDays <= 0)
+                return 0;
+
+            lock (_logLock)
+            {
+                try
+                {
+                    string logPath = GetLogFilePath();
+                    if (!File.Exists(logPath))
+                        return 0;
+
+                    DateTime cutoffUtc = DateTime.UtcNow.AddDays(-normalizedDays);
+                    var keptLines = new List<string>();
+                    int removedCount = 0;
+
+                    using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var reader = new StreamReader(fs))
+                    {
+                        string? line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            if (string.IsNullOrWhiteSpace(line))
+                                continue;
+
+                            try
+                            {
+                                var entry = JsonSerializer.Deserialize<LogEntry>(line, ConfigManager.JsonOptions);
+                                if (entry != null && entry.Timestamp != default && entry.Timestamp.ToUniversalTime() < cutoffUtc)
+                                {
+                                    removedCount++;
+                                    continue;
+                                }
+                            }
+                            catch
+                            {
+                                // Preserve unparseable lines to avoid accidental data loss.
+                            }
+
+                            keptLines.Add(line);
+                        }
+                    }
+
+                    if (removedCount == 0)
+                        return 0;
+
+                    if (keptLines.Count == 0)
+                    {
+                        DeleteOrTruncateLogLocked(logPath);
+                        return removedCount;
+                    }
+
+                    string tempPath = logPath + ".tmp";
+                    File.WriteAllLines(tempPath, keptLines);
+                    File.Move(tempPath, logPath, overwrite: true);
+                    EnforceLogSecurity(logPath);
+                    return removedCount;
+                }
+                catch
+                {
+                    return 0;
+                }
+            }
+        }
+
+        public static bool ClearLog()
+        {
+            lock (_logLock)
             {
                 string logPath = GetLogFilePath();
-                var entry = new LogEntry
-                {
-                    Timestamp = DateTime.Now,
-                    Action = action,
-                    AppName = appName,
-                    Details = details
-                };
+                if (!File.Exists(logPath))
+                    return false;
 
-                string jsonLine = JsonSerializer.Serialize(entry, ConfigManager.JsonOptions);
-                
-                // Use a lock-free or file-share-aware append
-                using (var fs = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-                using (var writer = new StreamWriter(fs))
-                {
-                    writer.WriteLine(jsonLine);
-                }
+                DeleteOrTruncateLogLocked(logPath);
+                return true;
+            }
+        }
 
+        private static void DeleteOrTruncateLogLocked(string logPath)
+        {
+            try
+            {
+                File.Delete(logPath);
+            }
+            catch (IOException)
+            {
+                using var fs = new FileStream(logPath, FileMode.Truncate, FileAccess.Write, FileShare.ReadWrite);
                 EnforceLogSecurity(logPath);
             }
-            catch { /* Fail silently to not crash the service */ }
         }
 
         private static void EnforceLogSecurity(string path)

@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using SecureAppLocker.Core;
 using Windows.Management.Deployment;
 
 namespace SecureAppLocker.Manager
@@ -310,6 +311,9 @@ namespace SecureAppLocker.Manager
             ISet<string>? excludedPackageFamilyNames)
         {
             var results = new List<StartMenuAppEntry>();
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                return results;
+
             var seenAumids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             try
@@ -629,7 +633,7 @@ namespace SecureAppLocker.Manager
 
         private static bool IsHardExcluded(string fileName, ISet<string> excludedFileNames)
         {
-            if (fileName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+            if (CriticalSystemProcesses.IsCritical(fileName))
                 return true;
 
             if (HardExcludedExecutables.Contains(fileName))

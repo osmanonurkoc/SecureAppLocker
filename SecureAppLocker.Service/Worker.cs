@@ -248,6 +248,7 @@ namespace SecureAppLocker.Service
 				newConfig.LockNowPolicy = StrictLockPolicy.Normalize(newConfig.LockNowPolicy);
 				newConfig.SessionLockPolicy = StrictLockPolicy.Normalize(newConfig.SessionLockPolicy);
 				newConfig.UsbRemovalPolicy = StrictLockPolicy.Normalize(newConfig.UsbRemovalPolicy);
+				newConfig.LogRetentionDays = LogRetentionPolicy.Normalize(newConfig.LogRetentionDays);
 				Interlocked.Exchange(ref _appConfig, newConfig);
 				Interlocked.Exchange(ref _usbRecheckRequested, 1);
 				Interlocked.Increment(ref _configRevision);
@@ -321,14 +322,16 @@ namespace SecureAppLocker.Service
 			}
 
 			LoadDynamicConfiguration();
+			RunLogRetentionCleanup(_appConfig);
 			LoadLockoutState();
 			LoadIconPathsCache();
 			SetupConfigWatcher();
 
-			// 0. Start WTS Session Lock Watcher, USB Key Watcher & UI Companion Watchdog
+			// 0. Start WTS Session Lock Watcher, USB Key Watcher, UI Watchdog & Log Retention Watcher
 			_ = Task.Run(() => StartSessionLockWatcherAsync(stoppingToken), stoppingToken);
 			_ = Task.Run(() => StartUsbKeyWatcherAsync(stoppingToken), stoppingToken);
 			_ = Task.Run(() => StartUiWatchdogAsync(stoppingToken), stoppingToken);
+			_ = Task.Run(() => StartLogRetentionWatcherAsync(stoppingToken), stoppingToken);
 
 			// 1. Start the micro-polling process interception watcher concurrently
 			_ = Task.Run(() => StartProcessWatcherAsync(stoppingToken), stoppingToken);
@@ -542,7 +545,7 @@ namespace SecureAppLocker.Service
 
 			matchedProcName = procName;
 
-			if (procName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+			if (CriticalSystemProcesses.IsCritical(procName))
 				return false;
 
 			if (activeApps.Any(a => a.IsStoreApp))
@@ -1483,6 +1486,17 @@ namespace SecureAppLocker.Service
 									return;
 								}
 
+								if (request == "CLEAR_AUDIT_LOG")
+								{
+									bool cleared = LogManager.ClearLog();
+									_logger.LogInformation(cleared ? "Activity log cleared via Manager IPC." : "Activity log clear requested, but no log file existed.");
+									if (pipeServer.IsConnected)
+									{
+										await writer.WriteLineAsync(cleared ? "SUCCESS" : "EMPTY");
+									}
+									return;
+								}
+
 								if (request == "LOCK_NOW")
 								{
 									var currentConfig = _appConfig;
@@ -1863,12 +1877,14 @@ namespace SecureAppLocker.Service
 												config.LockNowPolicy = StrictLockPolicy.Normalize(config.LockNowPolicy);
 												config.SessionLockPolicy = StrictLockPolicy.Normalize(config.SessionLockPolicy);
 												config.UsbRemovalPolicy = StrictLockPolicy.Normalize(config.UsbRemovalPolicy);
+												config.LogRetentionDays = LogRetentionPolicy.Normalize(config.LogRetentionDays);
 												SaveConfigLocalSuppressWatcher(config);
 												Interlocked.Exchange(ref _appConfig, config);
 												Interlocked.Exchange(ref _usbRecheckRequested, 1);
 												ResetLockoutState();
 												Interlocked.Increment(ref _configRevision);
 												ApplyStrictPolicyTransition(config, StrictLockPolicy.KeepOpen, "CONFIG_UPDATE", "Configuration updated via IPC.");
+												_ = Task.Run(() => RunLogRetentionCleanup(config));
 												NotifyTrayStatusChanged();
 												NotifyWindowGuardSync();
 												_logger.LogInformation("Configuration updated securely via IPC.");
@@ -2946,6 +2962,46 @@ namespace SecureAppLocker.Service
 			}
 
 			return string.Empty;
+		}
+
+		private async Task StartLogRetentionWatcherAsync(CancellationToken token)
+		{
+			while (!token.IsCancellationRequested)
+			{
+				try
+				{
+					await Task.Delay(TimeSpan.FromHours(6), token);
+					RunLogRetentionCleanup(_appConfig);
+				}
+				catch (OperationCanceledException)
+				{
+					break;
+				}
+				catch (Exception ex)
+				{
+					_logger.LogDebug($"Periodic log retention cleanup error: {ex.Message}");
+				}
+			}
+		}
+
+		private void RunLogRetentionCleanup(LockerConfig config)
+		{
+			try
+			{
+				int days = LogRetentionPolicy.Normalize(config.LogRetentionDays);
+				if (days <= 0)
+					return;
+
+				int removed = LogManager.PruneOldEntries(days);
+				if (removed > 0)
+				{
+					_logger.LogInformation($"Activity log retention cleanup removed {removed} entries older than {days} days.");
+				}
+			}
+			catch (Exception ex)
+			{
+				_logger.LogDebug($"Log retention cleanup failed: {ex.Message}");
+			}
 		}
 
 		private static string TryGetProcessPackageFamilyName(Process p)

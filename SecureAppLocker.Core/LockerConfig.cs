@@ -5,6 +5,84 @@ using System.Text.Json.Serialization;
 
 namespace SecureAppLocker.Core
 {
+    public static class LogRetentionPolicy
+    {
+        public const int KeepForever = 0;
+        public const int DefaultDays = 30;
+        public static readonly int[] AllowedDays = { 0, 7, 14, 30, 90 };
+
+        public static int Normalize(int days)
+        {
+            if (days <= 0)
+                return KeepForever;
+
+            foreach (int allowed in AllowedDays)
+            {
+                if (allowed == days)
+                    return days;
+            }
+
+            return DefaultDays;
+        }
+    }
+
+    public static class CriticalSystemProcesses
+    {
+        private static readonly HashSet<string> CriticalProcessNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "explorer",
+            "dwm",
+            "csrss",
+            "smss",
+            "wininit",
+            "winlogon",
+            "services",
+            "lsass",
+            "lsaiso",
+            "svchost",
+            "sihost",
+            "taskhostw",
+            "ctfmon",
+            "fontdrvhost",
+            "audiodg",
+            "applicationframehost",
+            "shellexperiencehost",
+            "startmenuexperiencehost",
+            "searchhost",
+            "searchapp",
+            "lockapp",
+            "runtimebroker",
+            "textinputhost",
+            "dllhost",
+            "rundll32",
+            "conhost",
+            "spoolsv",
+            "ntoskrnl",
+            "system",
+            "registry",
+            "securityhealthservice",
+            "securityhealthsystray",
+            "smartscreen",
+            "msiexec"
+        };
+
+        public static bool IsCritical(string? nameOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(nameOrPath))
+                return false;
+
+            string fileName = Path.GetFileName(nameOrPath.Trim());
+            if (string.IsNullOrWhiteSpace(fileName))
+                return false;
+
+            if (fileName.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string bareName = Path.GetFileNameWithoutExtension(fileName);
+            return CriticalProcessNames.Contains(bareName);
+        }
+    }
+
     public static class StrictLockPolicy
     {
         public const string KeepOpen = "KeepOpen";
@@ -113,5 +191,6 @@ namespace SecureAppLocker.Core
         public string LockNowPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
         public string SessionLockPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
         public string UsbRemovalPolicy { get; set; } = StrictLockPolicy.CloseHardeningOnly;
+        public int LogRetentionDays { get; set; } = LogRetentionPolicy.DefaultDays;
     }
 }
