@@ -187,15 +187,16 @@ In **Background-Safe (Window)** mode, the service lets the process stay running 
 
 SecureAppLocker uses single-file flat JSON translations with automatic English fallback—no coding tools or recompilation required.
 
-Copy `Languages/en.template.json` to `Languages/<code>.json` using the [ISO 639-1 code](https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes), translate the values under `strings`, and test live with **Language > Open Languages Folder** and **Reload**.
+- **New language:** Copy `Languages/en.template.json` to `Languages/<code>.json` using the [ISO 639-1 code](https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes), translate the values under `strings`, and test live via **Language > Open Languages Folder** and **Reload**.
+- **Updating an existing language:** Check [`Languages/STATUS.md`](Languages/STATUS.md) to see missing keys (ready to paste at the end of `strings`), updated English text, and removed keys. You do not need to sort keys manually—GitHub Actions aligns key order automatically after merge.
 
 <details>
 <summary>Checklist before opening a pull request</summary>
 
-1. Update `meta` (keep `version` current and preserve original authors when editing an existing file).
-2. Avoid raw, unreviewed machine translations, and keep button and tab labels concise so text does not overflow.
-3. Verify every tab in Manager and the password prompt.
-4. Run the validation script from the repo root (compatible with Windows PowerShell 5.1 and PowerShell 7; GitHub Actions also runs this automatically on translation PRs):
+1. Update `meta` (keep `version` aligned with `en.template.json` once all changes are reviewed, and preserve original authors when editing an existing file).
+2. Avoid raw, unreviewed machine translations, and keep button, badge, and tab labels concise so text does not overflow.
+3. Test live across every tab in Manager, the app picker, and the password prompt.
+4. *(Optional locally, automatic on PRs)* Run the validation script from the repo root (compatible with Windows PowerShell 5.1 and PowerShell 7):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\Validate-Languages.ps1
