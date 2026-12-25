@@ -23,7 +23,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Validate JSON files
         shell: pwsh
@@ -31,7 +31,12 @@ jobs:
 
   update-status:
     name: Sort Languages & Update STATUS.md
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+      !contains(github.event.head_commit.message, 'chore/translation-status') &&
+      !contains(github.event.head_commit.message, 'chore: update translation status') &&
+      !contains(github.event.head_commit.message, 'Update Languages/STATUS.md'))
     needs: validate
     runs-on: ubuntu-latest
     permissions:
@@ -39,7 +44,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout repository (full history & tags)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
